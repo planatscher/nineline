@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Generate Game Boy tile data (gfx.h) for 16x16 cells.
+
+Each cell is drawn as a 16x16 picture (path-line shape + wall shape) and then
+sliced into four 8x8 tiles (TL, TR, BL, BR).  Identical 8x8 tiles are shared.
+Lookup tables map (wall_mask, conn_mask) -> the four tile indices, so the game
+paints a cell with four set_bkg_tile_xy calls.
+
+Shades: 0=lightest 1=light 2=dark 3=black.  Tile = 16 bytes (2 bitplanes/row).
+"""
+
+UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
+BORDER = 1     # light grid line
+LINE   = 3     # black path trail
+WALL   = 2     # dark-grey wall (distinct from the black trail)
+
+def tile_bytes(px):                      # px: 8x8 of colour indices
+    out = []
+    for row in px:
+        lo = hi = 0
+        for x, c in enumerate(row):
+            bit = 7 - x
+            lo |= (c & 1) << bit
+            hi |= ((c >> 1) & 1) << bit
+        out += [lo, hi]
+    return out
+
+import math
+
+def _line_centerline(conn):
+    """Sample points along the path centerline: straight runs are segments,
+    turns are quarter-circle arcs so corners render rounded."""
+    pts = []
+    def seg(ax, ay, bx, by, ns=48):
+        for i in range(ns + 1):
+            t = i / ns
+            pts.append((ax + (bx - ax) * t, ay + (by - ay) * t))
+    def arc(cx, cy, r, a0, a1, ns=48):
+        for i in range(ns + 1):
+            a = math.radians(a0 + (a1 - a0) * i / ns)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    if conn == (UP | DOWN):        seg(8, 0, 8, 16)
+    elif conn == (LEFT | RIGHT):   seg(0, 8, 16, 8)
+    elif conn == (UP | RIGHT):     arc(16, 0, 8, 90, 180)   # rounded bends
+    elif conn == (UP | LEFT):      arc(0, 0, 8, 0, 90)
+    elif conn == (DOWN | RIGHT):   arc(16, 16, 8, 180, 270)
+    elif conn == (DOWN | LEFT):    arc(0, 16, 8, 270, 360)
+    else:                          # 0 or 1 connection: stub with a round cap
+        pts.append((8, 8))
+        if conn & UP:    seg(8, 8, 8, 0)
+        if conn & DOWN:  seg(8, 8, 8, 16)
+        if conn & LEFT:  seg(8, 8, 0, 8)
+        if conn & RIGHT: seg(8, 8, 16, 8)
+    return pts
+
+def cell16(conn, wall, visited):
+    g = [[0] * 16 for _ in range(16)]
+    for i in range(16):                  # light 1px border
+        g[0][i] = g[15][i] = g[i][0] = g[i][15] = BORDER
+    if visited:
+        R = 2.1                          # ~4px-wide line
+        pts = _line_centerline(conn)
+        for r in range(16):
+            for c in range(16):
+                px, py = c + 0.5, r + 0.5
+                if min((px - qx) ** 2 + (py - qy) ** 2 for qx, qy in pts) <= R * R:
+                    g[r][c] = LINE
+    if wall & UP:
+        for r in (0, 1, 2):
+            for c in range(16): g[r][c] = WALL
+    if wall & DOWN:
+        for r in (13, 14, 15):
+            for c in range(16): g[r][c] = WALL
+    if wall & LEFT:
+        for c in (0, 1, 2):
+            for r in range(16): g[r][c] = WALL
+    if wall & RIGHT:
+        for c in (13, 14, 15):
+            for r in range(16): g[r][c] = WALL
+    return g
+
+def quad(g, qy, qx):
+    return [[g[qy + y][qx + x] for x in range(8)] for y in range(8)]
+
+# --- intern unique 8x8 tiles + build lookup tables -----------------------
+tiles = []
+index = {}
+def intern(px):
+    b = tuple(tile_bytes(px))
+    if b not in index:
+        index[b] = len(tiles)
+        tiles.append(list(b))
+    return index[b]
+
+intern([[0] * 8 for _ in range(8)])      # ensure a BLANK tile exists (index 0)
+
+def quads_of(conn, wall, visited):
+    g = cell16(conn, wall, visited)
+    return (intern(quad(g, 0, 0)), intern(quad(g, 0, 8)),
+            intern(quad(g, 8, 0)), intern(quad(g, 8, 8)))
+
+E_TL = [0]*16; E_TR = [0]*16; E_BL = [0]*16; E_BR = [0]*16
+C_TL = [0]*256; C_TR = [0]*256; C_BL = [0]*256; C_BR = [0]*256
+for wall in range(16):
+    E_TL[wall], E_TR[wall], E_BL[wall], E_BR[wall] = quads_of(0, wall, False)
+    for conn in range(16):
+        q = quads_of(conn & ~wall, wall, True)
+        i = wall * 16 + conn
+        C_TL[i], C_TR[i], C_BL[i], C_BR[i] = q
+
+# --- number discs: 16x16 circle + big digit, sliced into 4 sprite tiles --
+DIGITS = {
+    1:["010","110","010","010","111"], 2:["111","001","111","100","111"],
+    3:["111","001","111","001","111"], 4:["101","101","111","001","001"],
+    5:["111","100","111","001","111"], 6:["111","100","111","101","111"],
+    7:["111","001","001","001","001"], 8:["111","101","111","101","111"],
+    9:["111","101","111","001","111"],
+}
+
+# --- HUD glyphs: small 3x5 font baked as background tiles ------------------
+FONT = {
+    'L':["100","100","100","100","111"], 'V':["101","101","101","010","010"],
+    'B':["110","101","110","101","110"], ':':["000","010","000","010","000"],
+    0:["111","101","101","101","111"], **DIGITS,
+}
+def glyph_tile(pat):
+    g = [[0] * 8 for _ in range(8)]
+    for dr, line in enumerate(pat):
+        for dc, ch in enumerate(line):
+            if ch == '1':
+                g[1 + dr][2 + dc] = LINE          # black glyph on light strip
+    return g
+GLYPH_L = intern(glyph_tile(FONT['L']))
+GLYPH_V = intern(glyph_tile(FONT['V']))
+GLYPH_B = intern(glyph_tile(FONT['B']))
+GLYPH_COLON = intern(glyph_tile(FONT[':']))
+GLYPH_DIGIT = [intern(glyph_tile(FONT[d])) for d in range(10)]
+
+STAR = ["...##...", "...##...", "########", ".######.",
+        "..####..", ".##..##.", ".#....#.", "........"]
+def star_tile(color):
+    g = [[0] * 8 for _ in range(8)]
+    for r, line in enumerate(STAR):
+        for c, ch in enumerate(line):
+            if ch == '#':
+                g[r][c] = color
+    return g
+STAR_FULL  = intern(star_tile(LINE))       # earned  = black star
+STAR_EMPTY = intern(star_tile(BORDER))     # unearned = faint star
+
+# --- letters for the title screen (3x5) -----------------------------------
+LETTERS = {
+    'A':["010","101","111","101","101"], 'B':["110","101","110","101","110"],
+    'C':["011","100","100","100","011"], 'D':["110","101","101","101","110"],
+    'E':["111","100","110","100","111"], 'F':["111","100","110","100","100"],
+    'G':["011","100","101","101","011"], 'H':["101","101","111","101","101"],
+    'I':["111","010","010","010","111"], 'J':["001","001","001","101","010"],
+    'K':["101","110","100","110","101"], 'L':["100","100","100","100","111"],
+    'M':["101","111","111","101","101"], 'N':["101","110","111","011","101"],
+    'O':["111","101","101","101","111"], 'P':["111","101","111","100","100"],
+    'Q':["111","101","101","110","011"], 'R':["111","101","110","101","101"],
+    'S':["111","100","111","001","111"], 'T':["111","010","010","010","010"],
+    'U':["101","101","101","101","111"], 'V':["101","101","101","101","010"],
+    'W':["101","101","111","111","101"], 'X':["101","101","010","101","101"],
+    'Y':["101","101","010","010","010"], 'Z':["111","001","010","100","111"],
+}
+FONT_LETTER = [intern(glyph_tile(LETTERS[chr(65 + i)])) for i in range(26)]
+
+def arrow_tile():                          # menu selector, points right
+    g = [[0] * 8 for _ in range(8)]
+    for r, w in ((1,1),(2,2),(3,3),(4,3),(5,2),(6,1)):
+        for c in range(w):
+            g[r][2 + c] = LINE
+    return g
+ARROW = intern(arrow_tile())
+# --- big "NINE / LINE" logo drawn as the game's own path: thick round-capped
+#     strokes with fat node dots. Letters are line segments on a 3x5 node grid. ---
+STROKES = {
+    'N': [((0,4),(0,0)), ((0,0),(2,4)), ((2,4),(2,0))],
+    'I': [((1,0),(1,4))],
+    'E': [((0,0),(0,4)), ((0,0),(2,0)), ((0,2),(2,2)), ((0,4),(2,4))],
+    'L': [((0,0),(0,4)), ((0,4),(2,4))],
+}
+def render_logo():
+    TW, TH = 20, 12
+    W, H = TW * 8, TH * 8
+    cv = [[0] * W for _ in range(H)]
+    ux, uy, sr, nr = 9, 8, 2.4, 3.6          # unit x/y, stroke radius, node radius
+    def dseg(px, py, ax, ay, bx, by):
+        dx, dy = bx - ax, by - ay
+        dd = dx * dx + dy * dy
+        if dd == 0:
+            return math.hypot(px - ax, py - ay)
+        t = ((px - ax) * dx + (py - ay) * dy) / dd
+        t = 0.0 if t < 0 else 1.0 if t > 1 else t
+        return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+    def stroke(ax, ay, bx, by):
+        x0, x1 = int(min(ax, bx) - sr - 1), int(max(ax, bx) + sr + 2)
+        y0, y1 = int(min(ay, by) - sr - 1), int(max(ay, by) + sr + 2)
+        for py in range(max(0, y0), min(H, y1)):
+            for px in range(max(0, x0), min(W, x1)):
+                if dseg(px + 0.5, py + 0.5, ax, ay, bx, by) <= sr:
+                    cv[py][px] = LINE
+    def node(nx, ny):
+        for py in range(max(0, int(ny - nr - 1)), min(H, int(ny + nr + 2))):
+            for px in range(max(0, int(nx - nr - 1)), min(W, int(nx + nr + 2))):
+                if (px + 0.5 - nx) ** 2 + (py + 0.5 - ny) ** 2 <= nr * nr:
+                    cv[py][px] = LINE
+    def word(s, ox, oy):
+        adv = 3 * ux
+        for i, ch in enumerate(s):
+            lx = ox + i * adv
+            nodes = set()
+            for (a, b) in STROKES[ch]:
+                ax, ay = lx + a[0]*ux, oy + a[1]*uy
+                bx, by = lx + b[0]*ux, oy + b[1]*uy
+                stroke(ax, ay, bx, by)
+                nodes.add((ax, ay)); nodes.add((bx, by))
+            for (nx, ny) in nodes:
+                node(nx, ny)
+    span = lambda s: (len(s) - 1) * 3 * ux + 2 * ux
+    word("NINE", (W - span("NINE")) // 2, 6)
+    word("LINE", (W - span("LINE")) // 2, 6 + 4 * uy + 16)
+    m = []
+    for ty in range(TH):
+        for tx in range(TW):
+            tile = [[cv[ty*8 + y][tx*8 + x] for x in range(8)] for y in range(8)]
+            m.append(intern(tile))
+    return m, TW, TH
+logo_map, LOGO_TW, LOGO_TH = render_logo()
+
+PRESS = "PRESS START"
+press = [0 if ch == ' ' else intern(glyph_tile(LETTERS[ch])) for ch in PRESS]
+def disc16(n):
+    g = [[0]*16 for _ in range(16)]
+    cx = cy = 7.5
+    inside = [[((r-cy)**2 + (c-cx)**2) <= 7.4**2 for c in range(16)] for r in range(16)]
+    for r in range(16):
+        for c in range(16):
+            if inside[r][c]:
+                edge = any(not (0<=r+dr<16 and 0<=c+dc<16 and inside[r+dr][c+dc])
+                           for dr,dc in ((-1,0),(1,0),(0,-1),(0,1)))
+                g[r][c] = LINE if edge else BORDER      # black ring, light fill
+    for dr, line in enumerate(DIGITS[n]):               # 3x5 digit scaled x2
+        for dc, ch in enumerate(line):
+            if ch == '1':
+                for yy in range(2):
+                    for xx in range(2):
+                        g[3 + dr*2 + yy][5 + dc*2 + xx] = LINE
+    return g
+
+def cursor_tile():                        # top-left corner bracket (flipped for others)
+    g = [[0]*8 for _ in range(8)]
+    for i in range(4):
+        g[0][i] = LINE
+        g[i][0] = LINE
+    g[1][1] = LINE
+    return g
+
+# each disc -> 4 tiles in TL,TR,BL,BR order (indices 1.. in sprite VRAM)
+discs = []
+for n in range(1, 10):
+    g = disc16(n)
+    for (qy, qx) in ((0,0),(0,8),(8,0),(8,8)):
+        discs.append(tile_bytes(quad(g, qy, qx)))
+cur = tile_bytes(cursor_tile())
+
+def emit_tiles(name, tl):
+    flat = [b for t in tl for b in t]
+    out = [f"const unsigned char {name}[] = {{"]
+    for i in range(0, len(flat), 16):
+        out.append("    " + ", ".join(f"0x{b:02X}" for b in flat[i:i+16]) + ",")
+    out.append("};")
+    return "\n".join(out)
+
+def emit_bytes(name, data):
+    out = [f"const unsigned char {name}[] = {{"]
+    for i in range(0, len(data), 16):
+        out.append("    " + ", ".join(str(b) for b in data[i:i+16]) + ",")
+    out.append("};")
+    return "\n".join(out)
+
+with open("gfx.h", "w") as f:
+    f.write("// AUTO-GENERATED by gen_tiles.py -- do not edit by hand.\n")
+    f.write(f"#define N_BG_TILES {len(tiles)}\n")
+    f.write(f"#define N_DISC_TILES {len(discs)}\n\n")
+    f.write(emit_tiles("bg_tiles", tiles) + "\n\n")
+    f.write(f"#define GLYPH_L {GLYPH_L}\n#define GLYPH_V {GLYPH_V}\n")
+    f.write(f"#define GLYPH_B {GLYPH_B}\n#define GLYPH_COLON {GLYPH_COLON}\n")
+    f.write(f"#define STAR_FULL {STAR_FULL}\n#define STAR_EMPTY {STAR_EMPTY}\n")
+    f.write(f"#define ARROW {ARROW}\n")
+    f.write(f"#define LOGO_TW {LOGO_TW}\n#define LOGO_TH {LOGO_TH}\n")
+    f.write(f"#define PRESS_LEN {len(press)}\n\n")
+    f.write(emit_bytes("glyph_digit", GLYPH_DIGIT) + "\n\n")
+    f.write(emit_bytes("font_letter", FONT_LETTER) + "\n\n")
+    f.write(emit_bytes("logo_map", logo_map) + "\n\n")
+    f.write(emit_bytes("press_msg", press) + "\n\n")
+    for nm, arr in (("empty_tl",E_TL),("empty_tr",E_TR),("empty_bl",E_BL),("empty_br",E_BR),
+                    ("conn_tl",C_TL),("conn_tr",C_TR),("conn_bl",C_BL),("conn_br",C_BR)):
+        f.write(emit_bytes(nm, arr) + "\n\n")
+    f.write(emit_tiles("disc_tiles", discs) + "\n\n")
+    f.write(emit_tiles("cursor_tile", [cur]) + "\n")
+
+print(f"gfx.h: {len(tiles)} bg tiles (budget {len(tiles)}/256), "
+      f"{len(discs)} discs, 1 cursor")

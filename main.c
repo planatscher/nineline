@@ -1,0 +1,641 @@
+/*
+ * ZIP for Game Boy (GBDK-2020)
+ * -----------------------------
+ * Draw ONE path that starts on "1", passes the numbers in order, visits every
+ * cell exactly once, and ends on the last number.  Walls block movement
+ * between adjacent cells.  Levels are baked in from gen_levels.py.
+ *
+ * Controls:  D-pad = extend/retract path.   B = undo one cell.
+ *            A + direction = dash (slide until blocked).
+ *            A = next level after a win.        SELECT = quit to menu.
+ */
+#include <gb/gb.h>
+#include <stdint.h>
+#include <rand.h>
+#include "gfx.h"
+#include "levels.h"
+#include "gbt_player.h"
+
+/* music track (GBT-Player data lives in ROM bank 3) */
+extern const unsigned char *const songa_Data[];
+#define SONG_BANK 3
+
+/* connection / wall bits */
+#define C_UP     1
+#define C_DOWN   2
+#define C_LEFT   4
+#define C_RIGHT  8
+
+/* two independent choices: level ordering, and whether Challenge rules apply */
+#define ORDER_SEQ      0          /* Marathon: levels 1..N in order */
+#define ORDER_SHUFFLE  1          /* Shuffle:  random order         */
+#define CHALLENGE_START_BT 3      /* backtracks you begin a Challenge run with */
+
+#define HS_COUNT 5                /* high-score table size */
+
+/* sprites: number n (1..9) uses OAM (n-1)*4 .. +3 (a 2x2 of 8x8 tiles);
+ * OAM 36..39 = the four cursor corner brackets. */
+#define NUM_OAM(n) (((n) - 1) * 4)
+#define SPR_CUR0   36
+
+#define GRID     8
+#define N_CELLS  (GRID * GRID)
+/* cells are 16x16 px = 2x2 tiles; grid is 16x16 tiles, centred on screen */
+#define COL0     2               /* tile column of the grid's top-left  */
+#define ROW0     1               /* tile row    of the grid's top-left  */
+#define CTILE(c) (COL0 + (c) * 2)
+#define RTILE(r) (ROW0 + (r) * 2)
+
+uint8_t grid_num[GRID][GRID];   /* 0, or 1..9 checkpoint number */
+uint8_t wallm[GRID][GRID];      /* wall bits per cell           */
+uint8_t visited[GRID][GRID];
+uint8_t cmask[GRID][GRID];      /* path-line connections        */
+uint8_t path_r[N_CELLS];
+uint8_t path_c[N_CELLS];
+uint8_t path_len;
+uint8_t next_num;
+uint8_t num_count;              /* how many numbers this level has */
+uint16_t cur_level;             /* 0..N_LEVELS-1 (can exceed 255)   */
+uint8_t won;
+uint8_t backtracks;             /* undo runs THIS level (for the star rating) */
+uint8_t bt_streak;              /* 1 while in a consecutive-undo run       */
+uint16_t seconds;               /* elapsed seconds this level */
+uint8_t fcount;                 /* frames toward the next second */
+
+uint8_t order;                   /* ORDER_SEQ (Marathon) / ORDER_SHUFFLE */
+uint8_t challenge;               /* 1 = Challenge rules, 0 = relaxed (Train) */
+uint8_t bt_left;                /* Challenge: backtracks remaining (budget) */
+uint16_t run_total;             /* Challenge: accumulated score this run    */
+uint8_t game_over;
+uint16_t hi[HS_COUNT];          /* high-score table (descending)            */
+
+/* battery-backed cartridge RAM lives at 0xA000 (MBC1+RAM+BATTERY) */
+#define SRAM ((uint8_t *)0xA000)
+
+void hs_load(void) {
+    uint8_t i;
+    ENABLE_RAM;
+    if (SRAM[0] == 'N' && SRAM[1] == 'L') {              /* magic present */
+        for (i = 0; i < HS_COUNT; i++)
+            hi[i] = SRAM[2 + i * 2] | ((uint16_t)SRAM[3 + i * 2] << 8);
+    } else {
+        for (i = 0; i < HS_COUNT; i++) hi[i] = 0;
+    }
+    DISABLE_RAM;
+}
+
+void hs_save(void) {
+    uint8_t i;
+    ENABLE_RAM;
+    SRAM[0] = 'N'; SRAM[1] = 'L';
+    for (i = 0; i < HS_COUNT; i++) {
+        SRAM[2 + i * 2] = (uint8_t)(hi[i] & 0xFF);
+        SRAM[3 + i * 2] = (uint8_t)(hi[i] >> 8);
+    }
+    DISABLE_RAM;
+}
+
+void hs_insert(uint16_t s) {
+    uint8_t i, j;
+    for (i = 0; i < HS_COUNT; i++)
+        if (s > hi[i]) {
+            for (j = HS_COUNT - 1; j > i; j--) hi[j] = hi[j - 1];
+            hi[i] = s;
+            return;
+        }
+}
+
+/* top-left of a cell, in sprite coords (screen origin offset by 8,16) */
+#define SPR_X(c) (CTILE(c) * 8 + 8)
+#define SPR_Y(r) (RTILE(r) * 8 + 16)
+
+void draw_cell(uint8_t r, uint8_t c) {
+    uint8_t w = wallm[r][c];
+    uint8_t x = CTILE(c), y = RTILE(r);
+    uint16_t i;
+    if (visited[r][c]) {
+        i = w * 16 + cmask[r][c];
+        set_bkg_tile_xy(x,     y,     conn_tl[i]);
+        set_bkg_tile_xy(x + 1, y,     conn_tr[i]);
+        set_bkg_tile_xy(x,     y + 1, conn_bl[i]);
+        set_bkg_tile_xy(x + 1, y + 1, conn_br[i]);
+    } else {
+        set_bkg_tile_xy(x,     y,     empty_tl[w]);
+        set_bkg_tile_xy(x + 1, y,     empty_tr[w]);
+        set_bkg_tile_xy(x,     y + 1, empty_bl[w]);
+        set_bkg_tile_xy(x + 1, y + 1, empty_br[w]);
+    }
+}
+
+/* place a 2x2 sprite group (numbers and cursor share this shape) */
+void move_quad(uint8_t base, uint8_t x, uint8_t y) {
+    move_sprite(base + 0, x,     y);
+    move_sprite(base + 1, x + 8, y);
+    move_sprite(base + 2, x,     y + 8);
+    move_sprite(base + 3, x + 8, y + 8);
+}
+
+void place_cursor(void) {
+    move_quad(SPR_CUR0, SPR_X(path_c[path_len - 1]), SPR_Y(path_r[path_len - 1]));
+}
+
+void draw_dig(uint8_t col, uint8_t d) { set_bkg_tile_xy(col, 0, glyph_digit[d]); }
+
+/* general text/number printers (letters, digits, spaces) */
+uint8_t glyph_of(char ch) {
+    if (ch == ' ') return 0;
+    if (ch >= '0' && ch <= '9') return glyph_digit[ch - '0'];
+    if (ch >= 'A' && ch <= 'Z') return font_letter[ch - 'A'];
+    return 0;
+}
+void print_str(uint8_t col, uint8_t row, const char *s) {
+    while (*s) set_bkg_tile_xy(col++, row, glyph_of(*s++));
+}
+void print_num5(uint8_t col, uint8_t row, uint16_t v) {   /* 5 digits, zero-padded */
+    uint8_t i;
+    for (i = 5; i != 0; i--) { set_bkg_tile_xy(col + i - 1, row, glyph_digit[v % 10]); v /= 10; }
+}
+
+/* --- HUD in the top strip (row 0). Relaxed: LVL nnn | B nn | m:ss
+ *     Challenge:  SCnnnnn | B n | m:ss  (n = backtracks left)          --- */
+void draw_level(void) {
+    uint16_t lv = cur_level + 1;
+    set_bkg_tile_xy(1, 0, GLYPH_L);
+    set_bkg_tile_xy(2, 0, GLYPH_V);
+    set_bkg_tile_xy(3, 0, GLYPH_L);
+    set_bkg_tile_xy(5, 0, lv >= 100 ? glyph_digit[lv / 100]       : 0);
+    set_bkg_tile_xy(6, 0, lv >= 10  ? glyph_digit[(lv / 10) % 10] : 0);
+    draw_dig(7, lv % 10);
+}
+
+void draw_score(void) {
+    print_str(1, 0, "SC");
+    print_num5(3, 0, run_total);
+}
+
+void draw_backtracks(void) {
+    uint8_t b = (challenge) ? bt_left : backtracks;
+    if (b > 99) b = 99;
+    set_bkg_tile_xy(9, 0, GLYPH_B);
+    draw_dig(10, b / 10);
+    draw_dig(11, b % 10);
+}
+
+void draw_time(void) {
+    uint8_t mn = (uint8_t)(seconds / 60);
+    uint8_t sc = (uint8_t)(seconds % 60);
+    if (mn > 9) mn = 9;
+    draw_dig(14, mn);
+    set_bkg_tile_xy(15, 0, GLYPH_COLON);
+    draw_dig(16, sc / 10);
+    draw_dig(17, sc % 10);
+}
+
+void draw_stars(uint8_t n) {
+    uint8_t i;
+    for (i = 0; i < 3; i++)
+        set_bkg_tile_xy(9 + i, 0, i < n ? STAR_FULL : STAR_EMPTY);
+}
+
+void draw_hud(void) {
+    if (challenge) draw_score();
+    else                        draw_level();
+    draw_backtracks();
+    draw_time();
+}
+
+uint8_t dir_bit(uint8_t fr, uint8_t fc, uint8_t tr, uint8_t tc) {
+    if (tr < fr) return C_UP;
+    if (tr > fr) return C_DOWN;
+    if (tc < fc) return C_LEFT;
+    return C_RIGHT;
+}
+
+/* can the head extend to at least one neighbour (a legal forward move)? */
+uint8_t can_forward(void) {
+    static const int8_t dr[4] = { -1, 1, 0, 0 };
+    static const int8_t dc[4] = { 0, 0, -1, 1 };
+    uint8_t hr = path_r[path_len - 1], hc = path_c[path_len - 1], i, n;
+    for (i = 0; i < 4; i++) {
+        int8_t nri = (int8_t)hr + dr[i], nci = (int8_t)hc + dc[i];
+        uint8_t nr, nc;
+        if (nri < 0 || nri >= GRID || nci < 0 || nci >= GRID) continue;
+        nr = (uint8_t)nri; nc = (uint8_t)nci;
+        if (wallm[hr][hc] & dir_bit(hr, hc, nr, nc)) continue;
+        if (visited[nr][nc]) continue;
+        n = grid_num[nr][nc];
+        if (n != 0 && n != next_num) continue;
+        return 1;
+    }
+    return 0;
+}
+
+/* Challenge: dead when out of backtracks, not mid-undo, and no way forward */
+uint8_t is_stuck(void) {
+    return (challenge && bt_left == 0 && !bt_streak && !can_forward());
+}
+
+/* --- sound effects on the noise channel (4), so they don't clash with the
+ *     music, which GBT-Player runs on channels 1-3.  `freq` is a legacy arg;
+ *     higher = brighter click.  --- */
+void blip(uint16_t freq) {
+    uint8_t nr43;
+    if      (freq >= 1900) nr43 = 0x28;    /* menu / confirm  */
+    else if (freq >= 1700) nr43 = 0x38;    /* step            */
+    else if (freq >= 1450) nr43 = 0x50;    /* undo            */
+    else                   nr43 = 0x66;    /* denied (buzzy)  */
+    NR51_REG |= 0x88;                      /* route channel 4 to L+R */
+    NR41_REG = 0x3F;                       /* short length           */
+    NR42_REG = 0xF2;                       /* vol 15, fast decay     */
+    NR43_REG = nr43;
+    NR44_REG = 0xC0;                       /* trigger + length-enable */
+}
+
+void win_jingle(void) {                    /* a brighter, slightly longer burst */
+    NR51_REG |= 0x88;
+    NR41_REG = 0x18;
+    NR42_REG = 0xF4;
+    NR43_REG = 0x22;
+    NR44_REG = 0xC0;
+}
+
+/* advance the music one frame; call once per rendered frame after vsync() */
+void music_update(void) { gbt_update(); }
+
+/* a random level index, never the one we're already on */
+uint16_t random_level(void) {
+    uint16_t r;
+    if (N_LEVELS <= 1) return 0;
+    do { r = randw() % N_LEVELS; } while (r == cur_level);
+    return r;
+}
+
+void load_level(uint16_t idx) {
+    uint8_t r, c, n;
+    const Level *L = &levels[idx];
+
+    SWITCH_ROM(LEVELS_BANK);        /* level table lives in its own bank */
+    num_count = L->num_count;
+
+    for (r = 0; r < GRID; r++)
+        for (c = 0; c < GRID; c++) {
+            grid_num[r][c] = 0;
+            visited[r][c]  = 0;
+            cmask[r][c]    = 0;
+            wallm[r][c]    = 0;
+        }
+
+    /* unpack packed walls (1 byte/row each) into the per-cell mask */
+    for (r = 0; r < GRID; r++) {
+        for (c = 0; c < GRID - 1; c++)
+            if (L->vwall[r] & (1 << c)) {
+                wallm[r][c]     |= C_RIGHT;
+                wallm[r][c + 1] |= C_LEFT;
+            }
+        if (r < GRID - 1)
+            for (c = 0; c < GRID; c++)
+                if (L->hwall[r] & (1 << c)) {
+                    wallm[r][c]     |= C_DOWN;
+                    wallm[r + 1][c] |= C_UP;
+                }
+    }
+
+    for (n = 0; n < num_count; n++) {
+        uint8_t cell = L->num_cell[n];
+        grid_num[cell / GRID][cell % GRID] = n + 1;
+    }
+
+    /* start on cell "1" */
+    {
+        uint8_t cell = L->num_cell[0];
+        path_r[0] = cell / GRID;
+        path_c[0] = cell % GRID;
+    }
+    path_len = 1;
+    visited[path_r[0]][path_c[0]] = 1;
+    next_num = 2;
+    won = 0;
+    backtracks = 0;
+    bt_streak = 0;
+    seconds = 0;
+    fcount = 0;
+
+    for (r = 0; r < GRID; r++)
+        for (c = 0; c < GRID; c++)
+            draw_cell(r, c);
+
+    /* number discs (each a 2x2 sprite group) on their cells */
+    for (n = 1; n <= 9; n++) {
+        if (n <= num_count) {
+            uint8_t cell = L->num_cell[n - 1];
+            move_quad(NUM_OAM(n), SPR_X(cell % GRID), SPR_Y(cell / GRID));
+        } else {
+            move_quad(NUM_OAM(n), 0, 0);   /* off-screen = hidden */
+        }
+    }
+
+    place_cursor();
+    draw_hud();
+    BGP_REG = 0xE4;
+}
+
+void try_move(int8_t dr, int8_t dc) {
+    uint8_t hr = path_r[path_len - 1];
+    uint8_t hc = path_c[path_len - 1];
+    int8_t  nri = (int8_t)hr + dr;
+    int8_t  nci = (int8_t)hc + dc;
+    uint8_t nr, nc, n, bit;
+
+    if (nri < 0 || nri >= GRID || nci < 0 || nci >= GRID) return;
+    nr = (uint8_t)nri;
+    nc = (uint8_t)nci;
+
+    bit = dir_bit(hr, hc, nr, nc);
+    if (wallm[hr][hc] & bit) return;                 /* blocked by a wall */
+
+    /* backtrack onto previous cell */
+    if (path_len >= 2 && nr == path_r[path_len - 2] && nc == path_c[path_len - 2]) {
+        uint8_t on;
+        if (!bt_streak && challenge && bt_left == 0) {
+            blip(1200);                              /* denied: no backtracks left */
+            return;
+        }
+        on = grid_num[hr][hc];
+        if (on != 0 && on == next_num - 1) next_num--;
+        cmask[nr][nc] &= ~dir_bit(nr, nc, hr, hc);
+        cmask[hr][hc] = 0;
+        visited[hr][hc] = 0;
+        path_len--;
+        draw_cell(hr, hc);
+        draw_cell(nr, nc);
+        place_cursor();
+        if (!bt_streak) {                            /* count a run of undos once */
+            bt_streak = 1;
+            backtracks++;
+            if (challenge && bt_left) bt_left--;
+            draw_backtracks();
+        }
+        blip(1500);                                  /* lower blip = undo */
+        return;
+    }
+
+    if (visited[nr][nc]) return;                     /* can't cross the path */
+
+    n = grid_num[nr][nc];
+    if (n != 0 && n != next_num) return;             /* numbers only in order */
+
+    bt_streak = 0;                                   /* forward move ends the run */
+    cmask[hr][hc] |= bit;
+    cmask[nr][nc]  = dir_bit(nr, nc, hr, hc);
+    visited[nr][nc] = 1;
+    path_r[path_len] = nr;
+    path_c[path_len] = nc;
+    path_len++;
+    if (n != 0) next_num++;
+    draw_cell(hr, hc);
+    draw_cell(nr, nc);
+    place_cursor();
+
+    if (path_len == N_CELLS && grid_num[nr][nc] == num_count) {
+        uint8_t stars = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
+        won = 1;
+        BGP_REG = 0x1B;                              /* invert = fanfare */
+        draw_stars(stars);
+        if (challenge) {
+            uint16_t s = (seconds < 60 ? (uint16_t)(60 - seconds) : 0)
+                         + (uint16_t)10 * stars;
+            if ((uint16_t)(run_total + s) < run_total) run_total = 0xFFFF;  /* clamp */
+            else run_total += s;
+            if (bt_left < 99) bt_left++;             /* reward: +1 backtrack */
+            draw_score();
+        }
+        win_jingle();
+    } else {
+        blip(1750);                                  /* higher blip = step */
+    }
+}
+
+/* B button: retract the path one cell (a dedicated undo). Reuses try_move's
+ * backtrack branch by moving toward the previous cell, so it respects the
+ * Challenge backtrack budget exactly like reversing with the D-pad. */
+void undo(void) {
+    if (path_len < 2) return;
+    try_move((int8_t)(path_r[path_len - 2] - path_r[path_len - 1]),
+             (int8_t)(path_c[path_len - 2] - path_c[path_len - 1]));
+}
+
+/* A + direction: keep stepping forward in (dr,dc) until something stops us
+ * (wall, edge, own path, or an out-of-order number). Forward-only, so it
+ * can't be used to dodge the Challenge backtrack budget. */
+void dash(int8_t dr, int8_t dc) {
+    uint8_t old;
+    /* refuse to "dash" straight back onto the previous cell */
+    if (path_len >= 2 &&
+        (uint8_t)(path_r[path_len - 1] + dr) == path_r[path_len - 2] &&
+        (uint8_t)(path_c[path_len - 1] + dc) == path_c[path_len - 2])
+        return;
+    while (!won) {
+        old = path_len;
+        try_move(dr, dc);
+        if (path_len <= old) break;          /* didn't advance -> stop */
+    }
+}
+
+/* --- title screen: path-drawn "NINE LINE" logo + blinking "PRESS START" --- */
+void draw_press(uint8_t vis) {
+    uint8_t i, col = (20 - PRESS_LEN) / 2;
+    for (i = 0; i < PRESS_LEN; i++)
+        set_bkg_tile_xy(col + i, 16, vis ? press_msg[i] : 0);
+}
+
+void title_screen(void) {
+    uint8_t tx, ty, prev = 0, t = 0, vis = 1;
+    uint16_t ticks = 0;                   /* how long the player waits = entropy */
+
+    init_bkg(0);
+    for (ty = 0; ty < LOGO_TH; ty++)
+        for (tx = 0; tx < LOGO_TW; tx++)
+            set_bkg_tile_xy(tx, 1 + ty, logo_map[ty * LOGO_TW + tx]);
+    draw_press(vis);
+    BGP_REG = 0xE4;
+
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+        if (pressed & (J_START | J_A)) {
+            /* seed RNG: wait time in the high byte, fast divider reg in the low */
+            initrand(((uint16_t)ticks << 8) ^ (uint16_t)DIV_REG);
+            blip(1923);
+            return;
+        }
+        ticks++;
+        if (++t >= 30) { t = 0; vis = !vis; draw_press(vis); }
+        vsync(); music_update();
+    }
+}
+
+/* Generic vertical menu under the NINELINE title. Returns the chosen index,
+ * or 255 if B is pressed while allow_back is set. */
+uint8_t choose(const char *const *items, uint8_t n, uint8_t allow_back) {
+    uint8_t sel = 0, prev = joypad(), i;   /* ignore the button held on entry */
+
+    HIDE_SPRITES;
+    init_bkg(0);
+    print_str(6, 2, "NINELINE");
+    for (i = 0; i < n; i++) print_str(6, 7 + i * 2, items[i]);
+    BGP_REG = 0xE4;
+
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+        for (i = 0; i < n; i++) set_bkg_tile_xy(4, 7 + i * 2, i == sel ? ARROW : 0);
+        if ((pressed & J_UP) && sel > 0)            { sel--; blip(1750); }
+        else if ((pressed & J_DOWN) && sel < n - 1) { sel++; blip(1750); }
+        else if (pressed & (J_START | J_A))         { blip(1923); return sel; }
+        else if (allow_back && (pressed & J_B))     { blip(1500); return 255; }
+        vsync(); music_update();
+    }
+}
+
+void hiscores_screen(void) {
+    uint8_t prev = joypad(), i;
+    init_bkg(0);
+    print_str(5, 2, "HIGHSCORES");
+    for (i = 0; i < HS_COUNT; i++) {
+        set_bkg_tile_xy(5, 6 + i * 2, glyph_digit[i + 1]);   /* rank 1..5 */
+        print_num5(9, 6 + i * 2, hi[i]);
+    }
+    print_str(4, 17, "PRESS START");
+    BGP_REG = 0xE4;
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+        if (pressed & (J_START | J_A | J_B)) { blip(1923); return; }
+        vsync(); music_update();
+    }
+}
+
+void gameover_screen(uint16_t score) {
+    uint8_t prev = joypad();
+    HIDE_SPRITES;
+    init_bkg(0);
+    print_str(6, 4, "GAME OVER");
+    print_str(4, 8,  "SCORE");  print_num5(11, 8,  score);
+    print_str(4, 10, "BEST");   print_num5(11, 10, hi[0]);
+    print_str(4, 15, "PRESS START");
+    BGP_REG = 0xE4;
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+        if (pressed & (J_START | J_A)) { blip(1923); return; }
+        vsync(); music_update();
+    }
+}
+
+void advance_level(void) {
+    if (order == ORDER_SEQ) cur_level = (cur_level + 1) % N_LEVELS;
+    else                       cur_level = random_level();
+    load_level(cur_level);
+}
+
+/* Play with the current `order`/`challenge` until the player quits (SELECT)
+ * or a Challenge run ends. */
+void run_game(void) {
+    uint8_t prev = joypad();
+
+    game_over = 0;
+    if (challenge) { bt_left = CHALLENGE_START_BT; run_total = 0; }
+    if (order == ORDER_SEQ)  cur_level = 0;
+    else                        cur_level = random_level();
+
+    SHOW_SPRITES;
+    load_level(cur_level);
+
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+
+        if (pressed & J_SELECT) break;               /* quit to menu */
+
+        if (won) {
+            if (pressed & J_A) advance_level();      /* A = next level */
+        } else {
+            uint8_t fast = keys & J_A;               /* hold A to dash */
+            if (pressed & J_UP)    { if (fast) dash(-1, 0); else try_move(-1, 0); }
+            if (pressed & J_DOWN)  { if (fast) dash(1, 0);  else try_move(1, 0); }
+            if (pressed & J_LEFT)  { if (fast) dash(0, -1); else try_move(0, -1); }
+            if (pressed & J_RIGHT) { if (fast) dash(0, 1);  else try_move(0, 1); }
+            if (pressed & J_B)     undo();           /* dedicated undo */
+            if (++fcount >= 60) {                    /* ~60 fps -> 1 second */
+                fcount = 0;
+                if (seconds < 599) seconds++;
+                draw_time();
+            }
+            if (is_stuck()) {                        /* Challenge: game over */
+                hs_insert(run_total);
+                hs_save();
+                gameover_screen(run_total);
+                break;
+            }
+        }
+        vsync(); music_update();
+    }
+    HIDE_SPRITES;
+}
+
+void main(void) {
+    uint8_t n;
+
+    set_bkg_data(0, N_BG_TILES, bg_tiles);
+
+    /* sprite tiles (loaded once): slot 0 cursor, 1..36 the nine number discs */
+    set_sprite_data(0, 1, cursor_tile);
+    set_sprite_data(1, N_DISC_TILES, disc_tiles);
+    for (n = 1; n <= 9; n++) {
+        uint8_t oam = NUM_OAM(n), ts = 1 + (n - 1) * 4;
+        set_sprite_tile(oam + 0, ts + 0);
+        set_sprite_tile(oam + 1, ts + 1);
+        set_sprite_tile(oam + 2, ts + 2);
+        set_sprite_tile(oam + 3, ts + 3);
+    }
+    for (n = 0; n < 4; n++) set_sprite_tile(SPR_CUR0 + n, 0);
+    set_sprite_prop(SPR_CUR0 + 1, S_FLIPX);
+    set_sprite_prop(SPR_CUR0 + 2, S_FLIPY);
+    set_sprite_prop(SPR_CUR0 + 3, S_FLIPX | S_FLIPY);
+
+    init_bkg(0);
+    SHOW_BKG;
+    DISPLAY_ON;
+    HIDE_SPRITES;
+
+    /* start the music (channels 1-3); reserve channel 4 for our SFX */
+    gbt_play(songa_Data, SONG_BANK, 7);
+    gbt_loop(1);
+    gbt_enable_channels(GBT_CHAN_1 | GBT_CHAN_2 | GBT_CHAN_3);
+
+    hs_load();
+    title_screen();
+
+    {
+        static const char *const MAIN_MENU[3]  = { "START", "TRAIN", "HIGHSCORES" };
+        static const char *const ORDER_MENU[2] = { "MARATHON", "SHUFFLE" };
+        while (1) {
+            uint8_t sel = choose(MAIN_MENU, 3, 0);      /* top menu: no back */
+            if (sel == 2) { hiscores_screen(); continue; }
+            /* START (sel 0) = Challenge rules, TRAIN (sel 1) = relaxed;
+             * both then pick the level ordering. */
+            challenge = (sel == 0);
+            {
+                uint8_t o = choose(ORDER_MENU, 2, 1);   /* B = back to top menu */
+                if (o == 255) continue;
+                order = o;                              /* 0 Marathon, 1 Shuffle */
+                run_game();
+            }
+        }
+    }
+}
