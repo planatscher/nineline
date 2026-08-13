@@ -337,22 +337,27 @@ def render_menu_logo():
 menulogo_map, MENULOGO_TW, MENULOGO_TH = render_menu_logo()
 
 def disc16(n):
-    g = [[0]*16 for _ in range(16)]
+    # Sprite: palette index 0 is TRANSPARENT, so the disc must be opaque (1..3).
+    # A LIGHT disc (shade 1) with a thick BLACK ring (shade 3) + BLACK digit reads
+    # far better on a real DMG than a light digit on a dark disc: dark-on-light
+    # numerals stay crisp, and the ring makes the token pop off the light board.
+    # Sprite palette index 0 is transparent, so a real white fill is impossible with
+    # the default palette. We instead fill with index 1 (BORDER) and remap the OBJECT
+    # palette (OBP0=0xE0 in main.c) so index 1 renders as WHITE.  Result: a SOLID
+    # opaque white disc with a black ring + black digit = max contrast, no artifacts.
+    g = [[0]*16 for _ in range(16)]          # 0 = transparent outside the disc
     cx = cy = 7.5
-    inside = [[((r-cy)**2 + (c-cx)**2) <= 7.4**2 for c in range(16)] for r in range(16)]
     for r in range(16):
         for c in range(16):
-            if inside[r][c]:
-                edge = any(not (0<=r+dr<16 and 0<=c+dc<16 and inside[r+dr][c+dc])
-                           for dr,dc in ((-1,0),(1,0),(0,-1),(0,1)))
-                # high-contrast token: light rim, solid BLACK fill, light digit
-                g[r][c] = BORDER if edge else LINE
-    for dr, line in enumerate(DIGITS[n]):               # 3x5 digit scaled x2
+            d = ((r-cy)**2 + (c-cx)**2) ** 0.5
+            if d <= 7.4:
+                g[r][c] = LINE if d >= 6.0 else BORDER   # black ring / white (idx1) fill
+    for dr, line in enumerate(DIGITS[n]):    # 3x5 digit scaled x2 -> 6x10
         for dc, ch in enumerate(line):
             if ch == '1':
                 for yy in range(2):
                     for xx in range(2):
-                        g[3 + dr*2 + yy][5 + dc*2 + xx] = BORDER  # light on black
+                        g[3 + dr*2 + yy][5 + dc*2 + xx] = LINE   # BLACK digit (idx3)
     return g
 
 def cursor_tile():                        # top-left corner bracket (flipped for others)

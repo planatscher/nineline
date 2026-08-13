@@ -798,6 +798,10 @@ void main(void) {
     set_sprite_prop(SPR_CUR0 + 2, S_FLIPY);
     set_sprite_prop(SPR_CUR0 + 3, S_FLIPX | S_FLIPY);
 
+    /* object palette: sprite index 1 -> WHITE, 2 -> grey, 3 -> black, so the
+       number discs get a solid white fill (index 1) with black ring/digit. */
+    OBP0_REG = 0xE0;
+
     init_bkg(0);
     SHOW_BKG;
     DISPLAY_ON;
