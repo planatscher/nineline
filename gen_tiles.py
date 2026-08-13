@@ -118,24 +118,12 @@ DIGITS = {
     9:["111","101","111","001","111"],
 }
 
-# --- HUD glyphs: small 3x5 font baked as background tiles ------------------
+# --- 3x5 glyph patterns (source for the big double-height font) ---
 FONT = {
     'L':["100","100","100","100","111"], 'V':["101","101","101","010","010"],
     'B':["110","101","110","101","110"], ':':["000","010","000","010","000"],
     0:["111","101","101","101","111"], **DIGITS,
 }
-def glyph_tile(pat):
-    g = [[0] * 8 for _ in range(8)]
-    for dr, line in enumerate(pat):
-        for dc, ch in enumerate(line):
-            if ch == '1':
-                g[1 + dr][2 + dc] = LINE          # black glyph on light strip
-    return g
-GLYPH_L = intern(glyph_tile(FONT['L']))
-GLYPH_V = intern(glyph_tile(FONT['V']))
-GLYPH_B = intern(glyph_tile(FONT['B']))
-GLYPH_COLON = intern(glyph_tile(FONT[':']))
-GLYPH_DIGIT = [intern(glyph_tile(FONT[d])) for d in range(10)]
 
 STAR = ["...##...", "...##...", "########", ".######.",
         "..####..", ".##..##.", ".#....#.", "........"]
@@ -148,6 +136,31 @@ def star_tile(color):
     return g
 STAR_FULL  = intern(star_tile(LINE))       # earned  = black star
 STAR_EMPTY = intern(star_tile(BORDER))     # unearned = faint star
+
+# --- directional hint arrows: full 16x16 cell markers, one per direction.
+# BG tiles can't be flipped on DMG, so all four are baked explicitly. Each is a
+# solid black arrow on a light-outlined pad so it reads over empty AND path cells.
+def _arrow_up(x, y):                         # canonical: tip top-centre
+    cx = 7.5
+    if 2 <= y <= 9 and abs(x - cx) <= (y - 2) * 0.85: return True   # head
+    if 9 <= y <= 13 and abs(x - cx) <= 2.5:           return True   # shaft
+    return False
+def arrow16(d):                              # 0=up 1=down 2=left 3=right
+    g = [[0] * 16 for _ in range(16)]
+    for i in range(16): g[0][i] = g[15][i] = g[i][0] = g[i][15] = BORDER  # pad edge
+    for y in range(16):
+        for x in range(16):
+            if   d == 0: hit = _arrow_up(x, y)
+            elif d == 1: hit = _arrow_up(x, 15 - y)
+            elif d == 2: hit = _arrow_up(y, x)
+            else:        hit = _arrow_up(y, 15 - x)
+            if hit: g[y][x] = LINE
+    return g
+HINT_ARROW = []                              # 4 dirs x 4 quads (tl,tr,bl,br)
+for _d in range(4):
+    _g = arrow16(_d)
+    HINT_ARROW += [intern(quad(_g, 0, 0)), intern(quad(_g, 0, 8)),
+                   intern(quad(_g, 8, 0)), intern(quad(_g, 8, 8))]
 
 # --- letters for the title screen (3x5) -----------------------------------
 LETTERS = {
@@ -165,15 +178,6 @@ LETTERS = {
     'W':["101","101","111","111","101"], 'X':["101","101","010","101","101"],
     'Y':["101","101","010","010","010"], 'Z':["111","001","010","100","111"],
 }
-FONT_LETTER = [intern(glyph_tile(LETTERS[chr(65 + i)])) for i in range(26)]
-
-def arrow_tile():                          # menu selector, points right
-    g = [[0] * 8 for _ in range(8)]
-    for r, w in ((1,1),(2,2),(3,3),(4,3),(5,2),(6,1)):
-        for c in range(w):
-            g[r][2 + c] = LINE
-    return g
-ARROW = intern(arrow_tile())
 
 def big_arrow():                            # tall right-pointing selector (8x16)
     g = [[0] * 8 for _ in range(16)]
@@ -183,18 +187,6 @@ def big_arrow():                            # tall right-pointing selector (8x16
             g[y][x] = LINE
     return intern(g[0:8]), intern(g[8:16])
 ARROW_T, ARROW_B = big_arrow()
-
-def heart_tile():
-    pat = ["01101100",
-           "11111110",
-           "11111110",
-           "01111100",
-           "00111000",
-           "00010000",
-           "00000000",
-           "00000000"]
-    return [[LINE if ch == '1' else 0 for ch in row] for row in pat]
-HEART = intern(heart_tile())
 
 # --- double-size font for menu / high-score / game-over screens.
 #     Each glyph is the 3x5 font scaled x2 into 8x16 = two stacked 8x8 tiles. ---
@@ -208,7 +200,7 @@ def big_glyph(pat):
                         g[3 + dr * 2 + yy][1 + dc * 2 + xx] = LINE
     return intern(g[0:8]), intern(g[8:16])
 # Only the letters that actually appear in menu / high-score / game-over text.
-BIG_USED = set("ABCEFGHILMNOPRSTUV")     # D J K Q W X Y Z are never shown big
+BIG_USED = set("ABCDEFGHILMNOPRSTUVWY")  # J K Q X Z are never shown big
 BIG_LET_T, BIG_LET_B = [0] * 26, [0] * 26
 for i in range(26):
     ch = chr(65 + i)
@@ -344,8 +336,6 @@ def render_menu_logo():
     return m, TW, TH
 menulogo_map, MENULOGO_TW, MENULOGO_TH = render_menu_logo()
 
-PRESS = "PRESS START"
-press = [0 if ch == ' ' else intern(glyph_tile(LETTERS[ch])) for ch in PRESS]
 def disc16(n):
     g = [[0]*16 for _ in range(16)]
     cx = cy = 7.5
@@ -401,26 +391,19 @@ with open("gfx.h", "w") as f:
     f.write(f"#define N_BG_TILES {len(tiles)}\n")
     f.write(f"#define N_DISC_TILES {len(discs)}\n\n")
     f.write(emit_tiles("bg_tiles", tiles) + "\n\n")
-    f.write(f"#define GLYPH_L {GLYPH_L}\n#define GLYPH_V {GLYPH_V}\n")
-    f.write(f"#define GLYPH_B {GLYPH_B}\n#define GLYPH_COLON {GLYPH_COLON}\n")
     f.write(f"#define STAR_FULL {STAR_FULL}\n#define STAR_EMPTY {STAR_EMPTY}\n")
-    f.write(f"#define ARROW {ARROW}\n")
     f.write(f"#define ARROW_T {ARROW_T}\n#define ARROW_B {ARROW_B}\n")
-    f.write(f"#define HEART {HEART}\n")
     f.write(f"#define BIG_COLON_T {BIG_COLON_T}\n#define BIG_COLON_B {BIG_COLON_B}\n")
     f.write(f"#define BIG_HEART_T {BIG_HEART_T}\n#define BIG_HEART_B {BIG_HEART_B}\n")
     f.write(f"#define LOGO_TW {LOGO_TW}\n#define LOGO_TH {LOGO_TH}\n")
-    f.write(f"#define PRESS_LEN {len(press)}\n\n")
-    f.write(emit_bytes("glyph_digit", GLYPH_DIGIT) + "\n\n")
-    f.write(emit_bytes("font_letter", FONT_LETTER) + "\n\n")
+    f.write(f"#define MENULOGO_TW {MENULOGO_TW}\n#define MENULOGO_TH {MENULOGO_TH}\n\n")
     f.write(emit_bytes("big_let_t", BIG_LET_T) + "\n\n")
     f.write(emit_bytes("big_let_b", BIG_LET_B) + "\n\n")
     f.write(emit_bytes("big_dig_t", BIG_DIG_T) + "\n\n")
     f.write(emit_bytes("big_dig_b", BIG_DIG_B) + "\n\n")
-    f.write(f"#define MENULOGO_TW {MENULOGO_TW}\n#define MENULOGO_TH {MENULOGO_TH}\n\n")
     f.write(emit_bytes("logo_map", logo_map) + "\n\n")
     f.write(emit_bytes("menulogo_map", menulogo_map) + "\n\n")
-    f.write(emit_bytes("press_msg", press) + "\n\n")
+    f.write(emit_bytes("hint_arrow", HINT_ARROW) + "\n\n")
     for nm, arr in (("empty_tl",E_TL),("empty_tr",E_TR),("empty_bl",E_BL),("empty_br",E_BR),
                     ("conn_tl",C_TL),("conn_tr",C_TR),("conn_bl",C_BL),("conn_br",C_BR)):
         f.write(emit_bytes(nm, arr) + "\n\n")

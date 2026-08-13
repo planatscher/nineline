@@ -53,8 +53,9 @@ extern const unsigned char *const songa_Data[];
 
 uint8_t grid_num[GRID][GRID];   /* 0, or 1..9 checkpoint number */
 uint8_t wallm[GRID][GRID];      /* wall bits per cell           */
-uint8_t sol_mask[GRID][GRID];   /* connection mask of THE solution (for hints) */
-uint8_t hinted;                 /* 1 if the solution was peeked this level     */
+uint8_t sol_cell[N_CELLS];      /* THE solution as an ordered cell list (hints) */
+uint8_t sol_len;                /* number of cells in sol_cell                  */
+uint8_t hinted;                 /* 1 if a hint was used this level              */
 uint8_t visited[GRID][GRID];
 uint8_t cmask[GRID][GRID];      /* path-line connections        */
 uint8_t path_r[N_CELLS];
@@ -148,22 +149,6 @@ void place_cursor(void) {
     move_quad(SPR_CUR0, SPR_X(path_c[path_len - 1]), SPR_Y(path_r[path_len - 1]));
 }
 
-void draw_dig(uint8_t col, uint8_t d) { set_bkg_tile_xy(col, 0, glyph_digit[d]); }
-
-/* general text/number printers (letters, digits, spaces) */
-uint8_t glyph_of(char ch) {
-    if (ch == ' ') return 0;
-    if (ch >= '0' && ch <= '9') return glyph_digit[ch - '0'];
-    if (ch >= 'A' && ch <= 'Z') return font_letter[ch - 'A'];
-    return 0;
-}
-void print_str(uint8_t col, uint8_t row, const char *s) {
-    while (*s) set_bkg_tile_xy(col++, row, glyph_of(*s++));
-}
-void print_num5(uint8_t col, uint8_t row, uint16_t v) {   /* 5 digits, zero-padded */
-    uint8_t i;
-    for (i = 5; i != 0; i--) { set_bkg_tile_xy(col + i - 1, row, glyph_digit[v % 10]); v /= 10; }
-}
 
 /* --- double-size text (each glyph = a top tile over a bottom tile) --- */
 uint8_t big_top(char ch) {
@@ -230,9 +215,14 @@ void draw_lives(void) {                                /* heart + 2-digit count 
     big2(12, lives);
 }
 
+#define TIME_BONUS 120                /* Challenge scoring window (seconds) */
 void draw_time(void) {
-    uint8_t mn = (uint8_t)(seconds / 60);
-    uint8_t sc = (uint8_t)(seconds % 60);
+    /* Challenge shows remaining bonus time counting down 2:00 -> 0:00;
+       TRAIN just shows elapsed time. */
+    uint16_t t = challenge ? (seconds < TIME_BONUS ? TIME_BONUS - seconds : 0)
+                           : seconds;
+    uint8_t mn = (uint8_t)(t / 60);
+    uint8_t sc = (uint8_t)(t % 60);
     if (mn > 9) mn = 9;
     big_dig(15, mn);
     big_cell(16, BIG_COLON_T, BIG_COLON_B);
@@ -391,14 +381,12 @@ void load_level(uint16_t idx) {
     draw_hud();
     BGP_REG = 0xE4;
 
-    /* decode the packed unique solution into sol_mask[][] (for the hint peek).
+    /* decode the packed unique solution into the ordered sol_cell[] list (hints).
        Done LAST: it switches to the paths bank, so no L->... reads may follow. */
-    for (r = 0; r < GRID; r++)
-        for (c = 0; c < GRID; c++)
-            sol_mask[r][c] = 0;
     SWITCH_ROM(PATHS_BANK);
     {
         uint8_t cur = path_r[0] * GRID + path_c[0], nxt, i, dv;
+        sol_cell[0] = cur; sol_len = 1;          /* ordered solution cell list */
         for (i = 0; i < N_CELLS - 1; i++) {
             dv = (paths[idx][i >> 2] >> ((i & 3) * 2)) & 3;
             if      (dv == 0) nxt = cur - GRID;
@@ -406,11 +394,8 @@ void load_level(uint16_t idx) {
             else if (dv == 2) nxt = cur - 1;
             else              nxt = cur + 1;
             if (nxt >= N_CELLS) break;               /* defensive: never write OOB */
-            sol_mask[cur / GRID][cur % GRID] |= dir_bit(cur / GRID, cur % GRID,
-                                                        nxt / GRID, nxt % GRID);
-            sol_mask[nxt / GRID][nxt % GRID] |= dir_bit(nxt / GRID, nxt % GRID,
-                                                        cur / GRID, cur % GRID);
             cur = nxt;
+            sol_cell[sol_len++] = cur;
         }
     }
     SWITCH_ROM(LEVELS_BANK);                          /* leave levels bank active */
@@ -475,12 +460,14 @@ void try_move(int8_t dr, int8_t dc) {
 
     if (path_len == N_CELLS && grid_num[nr][nc] == num_count) {
         uint8_t stars = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
-        if (hinted && stars > 1) stars = 1;          /* peeking caps the rating */
         won = 1;
         BGP_REG = 0x1B;                              /* invert = fanfare */
         if (challenge) {
-            uint16_t s = (seconds < 60 ? (uint16_t)(60 - seconds) : 0)
-                         + (uint16_t)10 * stars;
+            /* a hint caps this level to 1 star (still worth clearing);
+               hints are free in TRAIN, so the penalty lives here only. */
+            uint8_t sc_stars = (hinted && stars > 1) ? 1 : stars;
+            uint16_t s = (seconds < TIME_BONUS ? (uint16_t)(TIME_BONUS - seconds) : 0)
+                         + (uint16_t)10 * sc_stars;
             if ((uint16_t)(run_total + s) < run_total) run_total = 0xFFFF;  /* clamp */
             else run_total += s;
             bt_left += CHALLENGE_REWARD;             /* reward for clearing */
@@ -616,6 +603,32 @@ void hiscores_screen(void) {
     }
 }
 
+/* rules + controls reference, opened from the main menu */
+void howto_screen(void) {
+    uint8_t prev = joypad();
+    HIDE_SPRITES;
+    init_bkg(0);
+    print_big(4, 0, "HOW TO PLAY");
+    /* the puzzle, in three lines */
+    print_big(2, 2, "LINE FROM 1 TO 9");
+    print_big(2, 4, "FILL EVERY CELL");
+    print_big(2, 6, "DONT CROSS WALLS");
+    /* controls: action (col 2) + key (col 9) */
+    print_big(2, 8,  "MOVE");   print_big(9, 8,  "PAD");
+    print_big(2, 10, "DASH");   print_big(9, 10, "A PAD");
+    print_big(2, 12, "UNDO");   print_big(9, 12, "B");
+    print_big(2, 14, "HINT");   print_big(9, 14, "HOLD START");
+    print_big((20 - 11) / 2, 16, "PRESS START");
+    BGP_REG = 0xE4;
+    while (1) {
+        uint8_t keys = joypad();
+        uint8_t pressed = keys & ~prev;
+        prev = keys;
+        if (pressed & (J_START | J_A | J_B)) { blip(1923); return; }
+        vsync(); music_update();
+    }
+}
+
 /* brief flash + low tone when a life is lost (no prompt) */
 void lose_life_feedback(void) {
     uint8_t i;
@@ -645,19 +658,45 @@ void gameover_screen(uint16_t score) {
     }
 }
 
-/* draw THE solution as a trail (hint peek) using the normal connector tiles */
-void draw_solution(void) {
-    uint8_t r, c, x, y;
-    uint16_t i;
-    for (r = 0; r < GRID; r++)
-        for (c = 0; c < GRID; c++) {
-            x = CTILE(c); y = RTILE(r);
-            i = (uint16_t)wallm[r][c] * 16 + sol_mask[r][c];
-            set_bkg_tile_xy(x,     y,     conn_tl[i]);
-            set_bkg_tile_xy(x + 1, y,     conn_tr[i]);
-            set_bkg_tile_xy(x,     y + 1, conn_bl[i]);
-            set_bkg_tile_xy(x + 1, y + 1, conn_br[i]);
-        }
+/* arrow direction (0=up 1=down 2=left 3=right) from cell (fr,fc) to a neighbour */
+uint8_t arrow_dir(uint8_t fr, uint8_t fc, uint8_t tr, uint8_t tc) {
+    if (tr < fr) return 0;
+    if (tr > fr) return 1;
+    if (tc < fc) return 2;
+    return 3;
+}
+
+/* draw one full-cell 16x16 arrow (temporary overlay; redraw_board restores it) */
+void draw_arrow(uint8_t r, uint8_t c, uint8_t d) {
+    uint8_t x = CTILE(c), y = RTILE(r), b = d * 4;
+    set_bkg_tile_xy(x,     y,     hint_arrow[b + 0]);
+    set_bkg_tile_xy(x + 1, y,     hint_arrow[b + 1]);
+    set_bkg_tile_xy(x,     y + 1, hint_arrow[b + 2]);
+    set_bkg_tile_xy(x + 1, y + 1, hint_arrow[b + 3]);
+}
+
+/* Unified hint: compare the player's path against THE unique solution.
+ *  - still on the solution  -> one forward arrow at the head = next move.
+ *  - diverged earlier        -> back-arrows along the wrong tail pointing to the
+ *    last-correct cell, then a forward arrow there showing the right direction. */
+void draw_hint(void) {
+    uint8_t d = 1, j, lc;                 /* first index where player != solution */
+    while (d < path_len &&
+           (uint8_t)(path_r[d] * GRID + path_c[d]) == sol_cell[d]) d++;
+
+    if (d >= path_len) {                  /* on track: head is the last-correct cell */
+        lc = path_len - 1;
+    } else {                              /* diverged at d: undo the wrong tail first */
+        lc = d - 1;
+        for (j = path_len - 1; j > lc; j--)
+            draw_arrow(path_r[j], path_c[j],
+                       arrow_dir(path_r[j], path_c[j], path_r[j - 1], path_c[j - 1]));
+    }
+    /* forward arrow at the last-correct cell -> the correct next solution cell */
+    if (lc + 1 < sol_len) {
+        uint8_t nr = sol_cell[lc + 1] / GRID, nc = sol_cell[lc + 1] % GRID;
+        draw_arrow(path_r[lc], path_c[lc], arrow_dir(path_r[lc], path_c[lc], nr, nc));
+    }
 }
 
 void redraw_board(void) {                             /* restore the player's own trail */
@@ -677,7 +716,7 @@ void advance_level(void) {
  * or a Challenge run ends. */
 void run_game(void) {
     uint8_t prev = joypad();
-    uint8_t peeking = 0;
+    uint8_t hinting = 0;
 
     game_over = 0;
     if (challenge) {
@@ -696,12 +735,12 @@ void run_game(void) {
         uint8_t pressed = keys & ~prev;
         prev = keys;
 
-        if (!won && (keys & J_START)) {              /* hold START = peek the solution */
-            if (!peeking) { peeking = 1; hinted = 1; blip(1900); draw_solution(); }
+        if (!won && (keys & J_START)) {              /* hold START = arrow hint */
+            if (!hinting) { hinting = 1; hinted = 1; blip(1900); draw_hint(); }
             vsync(); music_update();
             continue;
         }
-        if (peeking) { peeking = 0; redraw_board(); vsync(); music_update(); continue; }
+        if (hinting) { hinting = 0; redraw_board(); vsync(); music_update(); continue; }
 
         if (pressed & J_SELECT) break;               /* quit to menu */
 
@@ -773,11 +812,13 @@ void main(void) {
     title_screen();
 
     {
-        static const char *const MAIN_MENU[3]  = { "START", "TRAIN", "HIGHSCORES" };
+        static const char *const MAIN_MENU[4]  =
+            { "START", "TRAIN", "HOW TO PLAY", "HIGHSCORES" };
         static const char *const ORDER_MENU[2] = { "MARATHON", "SHUFFLE" };
         while (1) {
-            uint8_t sel = choose(MAIN_MENU, 3, 0);      /* top menu: no back */
-            if (sel == 2) { hiscores_screen(); continue; }
+            uint8_t sel = choose(MAIN_MENU, 4, 0);      /* top menu: no back */
+            if (sel == 2) { howto_screen();   continue; }
+            if (sel == 3) { hiscores_screen(); continue; }
             /* START (sel 0) = Challenge rules, TRAIN (sel 1) = relaxed;
              * both then pick the level ordering. */
             challenge = (sel == 0);

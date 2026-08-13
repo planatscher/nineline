@@ -27,3 +27,6 @@ song_c.c
 # Misc
 __pycache__/
 .DS_Store
+
+# Emulator battery saves
+*.ram
