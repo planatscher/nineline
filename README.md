@@ -1,8 +1,8 @@
 # NINELINE
 
-A **Game Boy** puzzle game (a "Zip"-style one-line puzzle) built with [GBDK-2020](https://github.com/gbdk-2020/gbdk-2020).
+A **Game Boy** logic puzzle (a "Zip"-style one-line puzzle) built with [GBDK-2020](https://github.com/gbdk-2020/gbdk-2020).
 
-Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 in order**, and **fills every cell** on the board — without crossing your own path or a wall.
+Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 in order**, and **fills every cell** on the board — without crossing your own path or a wall. Every level has **exactly one solution**.
 
 <p align="center">
   <img src="media/gameplay.gif" width="360" alt="NINELINE gameplay">
@@ -16,39 +16,59 @@ Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 
 
 ## Features
 
-- **500 hand-verified-solvable levels**, sorted **easy → hard** so the campaign ramps up.
-- **Two ways to play:**
-  - **Train** — relaxed, unlimited undo. Choose **Marathon** (levels in order) or **Shuffle** (random).
-  - **Challenge** — start with 3 backtracks (+1 per level cleared); it's game over when you're stuck with none left. Score by speed + stars.
+- **500 provably-unique levels** — each is verified by an offline solver to have a *single* solution, so every move is a real deduction (no "close enough" paths).
+- **Difficulty curve** — levels are sorted **easy → hard**: gentle, wall-heavy boards early; wide-open boards (as few as 4 walls) late.
+- **Two ways to play** (pick the level order — **Marathon** = 1→500 in order, **Shuffle** = random — for either):
+  - **Train** — relaxed, unlimited undo.
+  - **Challenge** — start with 3 backtracks (+1 per level cleared); it's game over when you're stuck with none left. Scored.
 - **Scoring & high scores** — `max(0, 60 − seconds) + 10 × stars` per level, with a **battery-backed** top-5 table that survives power-off.
-- **Music** on channels 1–3 with sound effects on the noise channel.
-- 16×16 cells filling the screen, rounded path rendering, and a path-drawn logo.
+- **Music** (GBT-Player) on channels 1–3, with sound effects on the noise channel.
+- Full-screen 16×16 board, rounded path rendering, and a path-drawn logo.
 
 ## Controls
 
-| Button | In game |
+| Button | Action |
 |---|---|
 | **D-pad** | Extend / retract the path |
-| **A + direction** | Dash (slide until blocked) |
+| **A + direction** | Dash — slide until something stops you |
 | **B** | Undo one cell |
 | **A** | Next level (after a win) |
-| **SELECT** | Quit to menu |
+| **SELECT** | Quit to the menu |
 | **START** | Menus / confirm |
 
-## Building
+## Play it
+
+Grab `nineline.gb` from the [latest release](https://github.com/planatscher/nineline/releases) and run it in a Game Boy
+emulator ([SameBoy](https://sameboy.github.io/), mGBA, …) or flash it to a cartridge. It's a 64 KB MBC1 ROM with battery-backed save for high scores.
+
+## Building from source
 
 Requires **[GBDK-2020](https://github.com/gbdk-2020/gbdk-2020)**, **Python 3**, and **make**.
 
 ```bash
-# point the build at your GBDK-2020 install
-make GBDK=/path/to/gbdk
+make GBDK=/path/to/gbdk        # -> nineline.gb
 ```
 
-This produces `nineline.gb` (a 64 KB MBC1+RAM+BATTERY ROM). Run it in any Game Boy
-emulator (e.g. [SameBoy](https://sameboy.github.io/), mGBA) or on real hardware via a flash cart.
+- `gen_tiles.py` → `gfx.h` (graphics) is regenerated automatically by `make`.
+- `levels.h` / `levels.c` (the 500 unique levels) are **committed** because generating them is slow. To make a fresh set:
+  ```bash
+  make levels                  # runs: python3 solver.py generate 500 7  (~20 min)
+  ```
 
-The build regenerates its graphics and levels from the Python generators:
-`gen_tiles.py` → `gfx.h`, and `gen_levels.py <count> <seed>` → `levels.h` / `levels.c`.
+## How the levels are made
+
+`solver.py` is an offline tool (never runs on the Game Boy):
+
+- It counts a level's solutions with a heavily-pruned search (connectivity, dead-end, and number-order pruning).
+- `make_unique_level` builds a random solution, drops the numbers along it, then **adds minimal walls one at a time** — each wall kills an alternative solution without breaking the intended one — until exactly one solution remains.
+
+```bash
+python3 solver.py                 # count solutions of random levels (they are NOT unique without the walls)
+python3 solver.py unique 8 7      # watch walls being added until a level is unique
+python3 solver.py generate 500 7  # write levels.h / levels.c
+```
+
+The Game Boy only ever stores the finished numbers + walls (26 bytes per level).
 
 ## Credits
 
