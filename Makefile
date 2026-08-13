@@ -6,8 +6,8 @@ ROM    = nineline.gb
 
 # Sources: game code, banked level data, GBT-Player runtime, and one song.
 # .s / banked .c files each land in their own ROM bank.
-SRCS   = main.c levels.c song_a.c gbt_player.s gbt_player_bank1.s
-OBJS   = main.o levels.o song_a.o gbt_player.o gbt_player_bank1.o
+SRCS   = main.c levels.c paths.c song_a.c gbt_player.s gbt_player_bank1.s
+OBJS   = main.o levels.o paths.o song_a.o gbt_player.o gbt_player_bank1.o
 
 # MBC1 + RAM + BATTERY (0x03), 4 ROM banks (64KB: banks 0-3 hold everything),
 # 1 SRAM bank. (Content is ~28KB; 4 banks is the power-of-two floor with music.)
@@ -19,13 +19,14 @@ all: $(ROM)
 gfx.h: gen_tiles.py
 	python3 gen_tiles.py
 
-# levels.h / levels.c are the provably-unique level set. Generating them is
-# slow (~20 min for 500), so they are COMMITTED and NOT rebuilt automatically.
-# To regenerate a fresh unique set:  make levels   (then commit the result).
+# levels.h/.c (unique level set) and paths.h/.c (their solutions, for hints) are
+# COMMITTED because generating levels is slow (~20 min). Regenerate both with:
+#   make levels     (then commit the result)
 levels:
 	python3 solver.py generate 500 7
+	python3 solver.py paths
 
-%.o: %.c gfx.h levels.h
+%.o: %.c gfx.h levels.h paths.h
 	$(LCC) $(LCCFLAGS) -c -o $@ $<
 
 %.o: %.s

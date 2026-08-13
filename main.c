@@ -14,6 +14,7 @@
 #include <rand.h>
 #include "gfx.h"
 #include "levels.h"
+#include "paths.h"
 #include "gbt_player.h"
 
 /* music track (GBT-Player data lives in ROM bank 3) */
@@ -46,12 +47,14 @@ extern const unsigned char *const songa_Data[];
 #define N_CELLS  (GRID * GRID)
 /* cells are 16x16 px = 2x2 tiles; grid is 16x16 tiles, centred on screen */
 #define COL0     2               /* tile column of the grid's top-left  */
-#define ROW0     1               /* tile row    of the grid's top-left  */
+#define ROW0     2               /* tile row of the grid (rows 0-1 = big HUD) */
 #define CTILE(c) (COL0 + (c) * 2)
 #define RTILE(r) (ROW0 + (r) * 2)
 
 uint8_t grid_num[GRID][GRID];   /* 0, or 1..9 checkpoint number */
 uint8_t wallm[GRID][GRID];      /* wall bits per cell           */
+uint8_t sol_mask[GRID][GRID];   /* connection mask of THE solution (for hints) */
+uint8_t hinted;                 /* 1 if the solution was peeked this level     */
 uint8_t visited[GRID][GRID];
 uint8_t cmask[GRID][GRID];      /* path-line connections        */
 uint8_t path_r[N_CELLS];
@@ -190,54 +193,59 @@ void big_num5(uint8_t col, uint8_t row, uint16_t v) {     /* 5 big digits */
     }
 }
 
-/* --- HUD in the top strip (row 0). Relaxed: LVL nnn | B nn | m:ss
- *     Challenge:  SCnnnnn | B n | m:ss  (n = backtracks left)          --- */
-void draw_level(void) {
-    uint16_t lv = cur_level + 1;
-    set_bkg_tile_xy(1, 0, GLYPH_L);
-    set_bkg_tile_xy(2, 0, GLYPH_V);
-    set_bkg_tile_xy(3, 0, GLYPH_L);
-    set_bkg_tile_xy(5, 0, lv >= 100 ? glyph_digit[lv / 100]       : 0);
-    set_bkg_tile_xy(6, 0, lv >= 10  ? glyph_digit[(lv / 10) % 10] : 0);
-    draw_dig(7, lv % 10);
+/* --- Double-height HUD in rows 0-1.  Relaxed: LVL nnn | B nn | m:ss
+ *     Challenge:  nnnnn(score) | B nn | HEART nn | m:ss                  --- */
+void big_cell(uint8_t col, uint8_t t, uint8_t b) {     /* one 2-tall tile pair */
+    set_bkg_tile_xy(col, 0, t);
+    set_bkg_tile_xy(col, 1, b);
+}
+void big_dig(uint8_t col, uint8_t d) { big_cell(col, big_dig_t[d], big_dig_b[d]); }
+void big2(uint8_t col, uint8_t v) {                    /* 2 big digits (clamped 99) */
+    if (v > 99) v = 99;
+    big_dig(col, v / 10);
+    big_dig(col + 1, v % 10);
 }
 
-void draw_score(void) {                                /* Challenge: cols 0-4 */
-    print_num5(0, 0, run_total);
+/* HUD shifted 1 col right (base col 1) so the row is centred on screen */
+void draw_level(void) {
+    uint16_t lv = cur_level + 1;
+    print_big(2, 0, "LVL");
+    if (lv >= 100) big_dig(6, lv / 100); else big_cell(6, 0, 0);
+    if (lv >= 10)  big_dig(7, (lv / 10) % 10); else big_cell(7, 0, 0);
+    big_dig(8, lv % 10);
+}
+
+void draw_score(void) {                                /* Challenge: cols 1-5 */
+    big_num5(1, 0, run_total);
 }
 
 void draw_backtracks(void) {
-    /* Challenge packs score/bt/lives/time in, so B sits at col 6 there;
-       relaxed has room, so B sits at col 9. */
-    uint8_t b = (challenge) ? bt_left : backtracks;
-    uint8_t col = (challenge) ? 6 : 9;
-    if (b > 99) b = 99;
-    set_bkg_tile_xy(col, 0, GLYPH_B);
-    draw_dig(col + 1, b / 10);
-    draw_dig(col + 2, b % 10);
+    uint8_t col = (challenge) ? 7 : 10;
+    print_big(col, 0, "B");
+    big2(col + 1, (challenge) ? bt_left : backtracks);
 }
 
 void draw_lives(void) {                                /* heart + 2-digit count */
-    uint8_t l = lives > 99 ? 99 : lives;
-    set_bkg_tile_xy(10, 0, HEART);
-    draw_dig(11, l / 10);
-    draw_dig(12, l % 10);
+    big_cell(11, BIG_HEART_T, BIG_HEART_B);
+    big2(12, lives);
 }
 
 void draw_time(void) {
     uint8_t mn = (uint8_t)(seconds / 60);
     uint8_t sc = (uint8_t)(seconds % 60);
     if (mn > 9) mn = 9;
-    draw_dig(14, mn);
-    set_bkg_tile_xy(15, 0, GLYPH_COLON);
-    draw_dig(16, sc / 10);
-    draw_dig(17, sc % 10);
+    big_dig(15, mn);
+    big_cell(16, BIG_COLON_T, BIG_COLON_B);
+    big_dig(17, sc / 10);
+    big_dig(18, sc % 10);
 }
 
-void draw_stars(uint8_t n) {
+void draw_stars(uint8_t n) {                           /* relaxed win: 3 stars @ B slot */
     uint8_t i;
-    for (i = 0; i < 3; i++)
-        set_bkg_tile_xy(9 + i, 0, i < n ? STAR_FULL : STAR_EMPTY);
+    for (i = 0; i < 3; i++) {
+        set_bkg_tile_xy(10 + i, 0, i < n ? STAR_FULL : STAR_EMPTY);
+        set_bkg_tile_xy(10 + i, 1, 0);
+    }
 }
 
 void draw_hud(void) {
@@ -359,6 +367,7 @@ void load_level(uint16_t idx) {
     won = 0;
     backtracks = 0;
     bt_streak = 0;
+    hinted = 0;
     seconds = 0;
     fcount = 0;
     if (challenge && bt_left < CHALLENGE_FLOOR)      /* never start a level near-empty */
@@ -381,6 +390,30 @@ void load_level(uint16_t idx) {
     place_cursor();
     draw_hud();
     BGP_REG = 0xE4;
+
+    /* decode the packed unique solution into sol_mask[][] (for the hint peek).
+       Done LAST: it switches to the paths bank, so no L->... reads may follow. */
+    for (r = 0; r < GRID; r++)
+        for (c = 0; c < GRID; c++)
+            sol_mask[r][c] = 0;
+    SWITCH_ROM(PATHS_BANK);
+    {
+        uint8_t cur = path_r[0] * GRID + path_c[0], nxt, i, dv;
+        for (i = 0; i < N_CELLS - 1; i++) {
+            dv = (paths[idx][i >> 2] >> ((i & 3) * 2)) & 3;
+            if      (dv == 0) nxt = cur - GRID;
+            else if (dv == 1) nxt = cur + GRID;
+            else if (dv == 2) nxt = cur - 1;
+            else              nxt = cur + 1;
+            if (nxt >= N_CELLS) break;               /* defensive: never write OOB */
+            sol_mask[cur / GRID][cur % GRID] |= dir_bit(cur / GRID, cur % GRID,
+                                                        nxt / GRID, nxt % GRID);
+            sol_mask[nxt / GRID][nxt % GRID] |= dir_bit(nxt / GRID, nxt % GRID,
+                                                        cur / GRID, cur % GRID);
+            cur = nxt;
+        }
+    }
+    SWITCH_ROM(LEVELS_BANK);                          /* leave levels bank active */
 }
 
 void try_move(int8_t dr, int8_t dc) {
@@ -442,6 +475,7 @@ void try_move(int8_t dr, int8_t dc) {
 
     if (path_len == N_CELLS && grid_num[nr][nc] == num_count) {
         uint8_t stars = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
+        if (hinted && stars > 1) stars = 1;          /* peeking caps the rating */
         won = 1;
         BGP_REG = 0x1B;                              /* invert = fanfare */
         if (challenge) {
@@ -611,6 +645,28 @@ void gameover_screen(uint16_t score) {
     }
 }
 
+/* draw THE solution as a trail (hint peek) using the normal connector tiles */
+void draw_solution(void) {
+    uint8_t r, c, x, y;
+    uint16_t i;
+    for (r = 0; r < GRID; r++)
+        for (c = 0; c < GRID; c++) {
+            x = CTILE(c); y = RTILE(r);
+            i = (uint16_t)wallm[r][c] * 16 + sol_mask[r][c];
+            set_bkg_tile_xy(x,     y,     conn_tl[i]);
+            set_bkg_tile_xy(x + 1, y,     conn_tr[i]);
+            set_bkg_tile_xy(x,     y + 1, conn_bl[i]);
+            set_bkg_tile_xy(x + 1, y + 1, conn_br[i]);
+        }
+}
+
+void redraw_board(void) {                             /* restore the player's own trail */
+    uint8_t r, c;
+    for (r = 0; r < GRID; r++)
+        for (c = 0; c < GRID; c++)
+            draw_cell(r, c);
+}
+
 void advance_level(void) {
     if (order == ORDER_SEQ) cur_level = (cur_level + 1) % N_LEVELS;
     else                       cur_level = random_level();
@@ -621,6 +677,7 @@ void advance_level(void) {
  * or a Challenge run ends. */
 void run_game(void) {
     uint8_t prev = joypad();
+    uint8_t peeking = 0;
 
     game_over = 0;
     if (challenge) {
@@ -638,6 +695,13 @@ void run_game(void) {
         uint8_t keys = joypad();
         uint8_t pressed = keys & ~prev;
         prev = keys;
+
+        if (!won && (keys & J_START)) {              /* hold START = peek the solution */
+            if (!peeking) { peeking = 1; hinted = 1; blip(1900); draw_solution(); }
+            vsync(); music_update();
+            continue;
+        }
+        if (peeking) { peeking = 0; redraw_board(); vsync(); music_update(); continue; }
 
         if (pressed & J_SELECT) break;               /* quit to menu */
 

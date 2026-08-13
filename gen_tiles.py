@@ -10,9 +10,10 @@ Shades: 0=lightest 1=light 2=dark 3=black.  Tile = 16 bytes (2 bitplanes/row).
 """
 
 UP, DOWN, LEFT, RIGHT = 1, 2, 4, 8
-BORDER = 1     # light grid line
+BORDER = 1     # light shade (disc rim/digit, faint glyph backgrounds)
 LINE   = 3     # black path trail
 WALL   = 2     # dark-grey wall (distinct from the black trail)
+GRID_LINE = 2  # cell grid lines (one shade darker than before)
 
 def tile_bytes(px):                      # px: 8x8 of colour indices
     out = []
@@ -55,8 +56,8 @@ def _line_centerline(conn):
 
 def cell16(conn, wall, visited):
     g = [[0] * 16 for _ in range(16)]
-    for i in range(16):                  # light 1px border
-        g[0][i] = g[15][i] = g[i][0] = g[i][15] = BORDER
+    for i in range(16):                  # 1px grid line (darker for contrast)
+        g[0][i] = g[15][i] = g[i][0] = g[i][15] = GRID_LINE
     if visited:
         R = 2.1                          # ~4px-wide line
         pts = _line_centerline(conn)
@@ -216,6 +217,17 @@ for i in range(26):
 BIG_DIG_T, BIG_DIG_B = [0] * 10, [0] * 10
 for i in range(10):
     BIG_DIG_T[i], BIG_DIG_B[i] = big_glyph(FONT[i])
+BIG_COLON_T, BIG_COLON_B = big_glyph(FONT[':'])      # for the double-height clock
+
+def big_heart():                                     # 8x16 heart, aligned to digit rows 3-12
+    pat = ["00000000", "00000000", "00000000", "01100110",
+           "11111111", "11111111", "11111111", "01111110",
+           "01111110", "00111100", "00111100", "00011000",
+           "00011000", "00000000", "00000000", "00000000"]
+    g = [[LINE if ch == '1' else 0 for ch in row] for row in pat]
+    return intern(g[0:8]), intern(g[8:16])
+BIG_HEART_T, BIG_HEART_B = big_heart()
+
 # --- big "NINE / LINE" logo drawn as the game's own path: thick round-capped
 #     strokes with fat node dots. Letters are line segments on a 3x5 node grid. ---
 STROKES = {
@@ -343,13 +355,14 @@ def disc16(n):
             if inside[r][c]:
                 edge = any(not (0<=r+dr<16 and 0<=c+dc<16 and inside[r+dr][c+dc])
                            for dr,dc in ((-1,0),(1,0),(0,-1),(0,1)))
-                g[r][c] = LINE if edge else BORDER      # black ring, light fill
+                # high-contrast token: light rim, solid BLACK fill, light digit
+                g[r][c] = BORDER if edge else LINE
     for dr, line in enumerate(DIGITS[n]):               # 3x5 digit scaled x2
         for dc, ch in enumerate(line):
             if ch == '1':
                 for yy in range(2):
                     for xx in range(2):
-                        g[3 + dr*2 + yy][5 + dc*2 + xx] = LINE
+                        g[3 + dr*2 + yy][5 + dc*2 + xx] = BORDER  # light on black
     return g
 
 def cursor_tile():                        # top-left corner bracket (flipped for others)
@@ -394,6 +407,8 @@ with open("gfx.h", "w") as f:
     f.write(f"#define ARROW {ARROW}\n")
     f.write(f"#define ARROW_T {ARROW_T}\n#define ARROW_B {ARROW_B}\n")
     f.write(f"#define HEART {HEART}\n")
+    f.write(f"#define BIG_COLON_T {BIG_COLON_T}\n#define BIG_COLON_B {BIG_COLON_B}\n")
+    f.write(f"#define BIG_HEART_T {BIG_HEART_T}\n#define BIG_HEART_B {BIG_HEART_B}\n")
     f.write(f"#define LOGO_TW {LOGO_TW}\n#define LOGO_TH {LOGO_TH}\n")
     f.write(f"#define PRESS_LEN {len(press)}\n\n")
     f.write(emit_bytes("glyph_digit", GLYPH_DIGIT) + "\n\n")
