@@ -15,12 +15,15 @@ LCCFLAGS = -Wl-yt0x03 -Wl-yo4 -Wm-ya1 -Wl-j -Wm-ynNINELINE
 
 all: $(ROM)
 
-# Regenerate generated sources whenever their generators change
+# gfx.h is cheap to regenerate, so let make rebuild it on demand.
 gfx.h: gen_tiles.py
 	python3 gen_tiles.py
 
-levels.h levels.c: gen_levels.py
-	python3 gen_levels.py 500 7     # 500 levels, seed 7 (change for new sets)
+# levels.h / levels.c are the provably-unique level set. Generating them is
+# slow (~20 min for 500), so they are COMMITTED and NOT rebuilt automatically.
+# To regenerate a fresh unique set:  make levels   (then commit the result).
+levels:
+	python3 solver.py generate 500 7
 
 %.o: %.c gfx.h levels.h
 	$(LCC) $(LCCFLAGS) -c -o $@ $<
@@ -34,4 +37,4 @@ $(ROM): $(OBJS)
 clean:
 	rm -f *.gb *.map *.sym *.o *.lst *.ihx *.cdb *.adb *.asm *.rst *.noi
 
-.PHONY: all clean
+.PHONY: all clean levels
