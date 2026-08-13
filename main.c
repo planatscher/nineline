@@ -29,7 +29,11 @@ extern const unsigned char *const songa_Data[];
 /* two independent choices: level ordering, and whether Challenge rules apply */
 #define ORDER_SEQ      0          /* Marathon: levels 1..N in order */
 #define ORDER_SHUFFLE  1          /* Shuffle:  random order         */
-#define CHALLENGE_START_BT 3      /* backtracks you begin a Challenge run with */
+#define CHALLENGE_START_BT 5      /* backtracks you begin a Challenge run with */
+#define CHALLENGE_FLOOR    4      /* each level tops the budget up to at least this */
+#define CHALLENGE_REWARD   2      /* backtracks earned per level cleared */
+#define LIVES_START        3      /* Challenge lives (retry a stuck board)          */
+#define EXTRA_LIFE_EVERY 200      /* +1 life each time the score crosses this        */
 
 #define HS_COUNT 5                /* high-score table size */
 
@@ -66,6 +70,8 @@ uint8_t order;                   /* ORDER_SEQ (Marathon) / ORDER_SHUFFLE */
 uint8_t challenge;               /* 1 = Challenge rules, 0 = relaxed (Train) */
 uint8_t bt_left;                /* Challenge: backtracks remaining (budget) */
 uint16_t run_total;             /* Challenge: accumulated score this run    */
+uint8_t lives;                  /* Challenge: lives left (heart counter)     */
+uint16_t next_life;             /* Challenge: score threshold for next +1 life */
 uint8_t game_over;
 uint16_t hi[HS_COUNT];          /* high-score table (descending)            */
 
@@ -196,17 +202,26 @@ void draw_level(void) {
     draw_dig(7, lv % 10);
 }
 
-void draw_score(void) {
-    print_str(1, 0, "SC");
-    print_num5(3, 0, run_total);
+void draw_score(void) {                                /* Challenge: cols 0-4 */
+    print_num5(0, 0, run_total);
 }
 
 void draw_backtracks(void) {
+    /* Challenge packs score/bt/lives/time in, so B sits at col 6 there;
+       relaxed has room, so B sits at col 9. */
     uint8_t b = (challenge) ? bt_left : backtracks;
+    uint8_t col = (challenge) ? 6 : 9;
     if (b > 99) b = 99;
-    set_bkg_tile_xy(9, 0, GLYPH_B);
-    draw_dig(10, b / 10);
-    draw_dig(11, b % 10);
+    set_bkg_tile_xy(col, 0, GLYPH_B);
+    draw_dig(col + 1, b / 10);
+    draw_dig(col + 2, b % 10);
+}
+
+void draw_lives(void) {                                /* heart + 2-digit count */
+    uint8_t l = lives > 99 ? 99 : lives;
+    set_bkg_tile_xy(10, 0, HEART);
+    draw_dig(11, l / 10);
+    draw_dig(12, l % 10);
 }
 
 void draw_time(void) {
@@ -226,9 +241,8 @@ void draw_stars(uint8_t n) {
 }
 
 void draw_hud(void) {
-    if (challenge) draw_score();
-    else                        draw_level();
-    draw_backtracks();
+    if (challenge) { draw_score(); draw_backtracks(); draw_lives(); }
+    else           { draw_level(); draw_backtracks(); }
     draw_time();
 }
 
@@ -347,6 +361,8 @@ void load_level(uint16_t idx) {
     bt_streak = 0;
     seconds = 0;
     fcount = 0;
+    if (challenge && bt_left < CHALLENGE_FLOOR)      /* never start a level near-empty */
+        bt_left = CHALLENGE_FLOOR;
 
     for (r = 0; r < GRID; r++)
         for (c = 0; c < GRID; c++)
@@ -428,14 +444,20 @@ void try_move(int8_t dr, int8_t dc) {
         uint8_t stars = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
         won = 1;
         BGP_REG = 0x1B;                              /* invert = fanfare */
-        draw_stars(stars);
         if (challenge) {
             uint16_t s = (seconds < 60 ? (uint16_t)(60 - seconds) : 0)
                          + (uint16_t)10 * stars;
             if ((uint16_t)(run_total + s) < run_total) run_total = 0xFFFF;  /* clamp */
             else run_total += s;
-            if (bt_left < 99) bt_left++;             /* reward: +1 backtrack */
-            draw_score();
+            bt_left += CHALLENGE_REWARD;             /* reward for clearing */
+            if (bt_left > 99) bt_left = 99;
+            while (lives < 99 && run_total >= next_life) {   /* +1 life per 200 pts */
+                lives++;
+                next_life += EXTRA_LIFE_EVERY;
+            }
+            draw_score(); draw_backtracks(); draw_lives();
+        } else {
+            draw_stars(stars);                       /* relaxed: show the rating */
         }
         win_jingle();
     } else {
@@ -560,6 +582,17 @@ void hiscores_screen(void) {
     }
 }
 
+/* brief flash + low tone when a life is lost (no prompt) */
+void lose_life_feedback(void) {
+    uint8_t i;
+    blip(1100);
+    for (i = 0; i < 36; i++) {
+        BGP_REG = (i & 8) ? 0x1B : 0xE4;
+        vsync(); music_update();
+    }
+    BGP_REG = 0xE4;
+}
+
 void gameover_screen(uint16_t score) {
     uint8_t prev = joypad();
     HIDE_SPRITES;
@@ -590,7 +623,10 @@ void run_game(void) {
     uint8_t prev = joypad();
 
     game_over = 0;
-    if (challenge) { bt_left = CHALLENGE_START_BT; run_total = 0; }
+    if (challenge) {
+        bt_left = CHALLENGE_START_BT; run_total = 0;
+        lives = LIVES_START; next_life = EXTRA_LIFE_EVERY;
+    }
     if (order == ORDER_SEQ)  cur_level = 0;
     else                        cur_level = random_level();
 
@@ -619,11 +655,19 @@ void run_game(void) {
                 if (seconds < 599) seconds++;
                 draw_time();
             }
-            if (is_stuck()) {                        /* Challenge: game over */
-                hs_insert(run_total);
-                hs_save();
-                gameover_screen(run_total);
-                break;
+            if (is_stuck()) {                        /* Challenge: stuck -> lose a life */
+                if (lives > 0) lives--;
+                draw_lives();
+                lose_life_feedback();
+                if (lives == 0) {
+                    hs_insert(run_total);
+                    hs_save();
+                    gameover_screen(run_total);
+                    break;
+                }
+                load_level(cur_level);               /* retry this board (floor refills) */
+                SHOW_SPRITES;
+                prev = joypad();
             }
         }
         vsync(); music_update();

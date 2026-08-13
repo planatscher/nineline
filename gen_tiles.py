@@ -183,6 +183,18 @@ def big_arrow():                            # tall right-pointing selector (8x16
     return intern(g[0:8]), intern(g[8:16])
 ARROW_T, ARROW_B = big_arrow()
 
+def heart_tile():
+    pat = ["01101100",
+           "11111110",
+           "11111110",
+           "01111100",
+           "00111000",
+           "00010000",
+           "00000000",
+           "00000000"]
+    return [[LINE if ch == '1' else 0 for ch in row] for row in pat]
+HEART = intern(heart_tile())
+
 # --- double-size font for menu / high-score / game-over screens.
 #     Each glyph is the 3x5 font scaled x2 into 8x16 = two stacked 8x8 tiles. ---
 def big_glyph(pat):
@@ -381,6 +393,7 @@ with open("gfx.h", "w") as f:
     f.write(f"#define STAR_FULL {STAR_FULL}\n#define STAR_EMPTY {STAR_EMPTY}\n")
     f.write(f"#define ARROW {ARROW}\n")
     f.write(f"#define ARROW_T {ARROW_T}\n#define ARROW_B {ARROW_B}\n")
+    f.write(f"#define HEART {HEART}\n")
     f.write(f"#define LOGO_TW {LOGO_TW}\n#define LOGO_TH {LOGO_TH}\n")
     f.write(f"#define PRESS_LEN {len(press)}\n\n")
     f.write(emit_bytes("glyph_digit", GLYPH_DIGIT) + "\n\n")
