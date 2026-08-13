@@ -156,6 +156,34 @@ void print_num5(uint8_t col, uint8_t row, uint16_t v) {   /* 5 digits, zero-padd
     for (i = 5; i != 0; i--) { set_bkg_tile_xy(col + i - 1, row, glyph_digit[v % 10]); v /= 10; }
 }
 
+/* --- double-size text (each glyph = a top tile over a bottom tile) --- */
+uint8_t big_top(char ch) {
+    if (ch >= 'A' && ch <= 'Z') return big_let_t[ch - 'A'];
+    if (ch >= '0' && ch <= '9') return big_dig_t[ch - '0'];
+    return 0;
+}
+uint8_t big_bot(char ch) {
+    if (ch >= 'A' && ch <= 'Z') return big_let_b[ch - 'A'];
+    if (ch >= '0' && ch <= '9') return big_dig_b[ch - '0'];
+    return 0;
+}
+void print_big(uint8_t col, uint8_t row, const char *s) {
+    while (*s) {
+        set_bkg_tile_xy(col, row,     big_top(*s));
+        set_bkg_tile_xy(col, row + 1, big_bot(*s));
+        col++; s++;
+    }
+}
+void big_num5(uint8_t col, uint8_t row, uint16_t v) {     /* 5 big digits */
+    uint8_t i, dg;
+    for (i = 5; i != 0; i--) {
+        dg = v % 10;
+        set_bkg_tile_xy(col + i - 1, row,     big_dig_t[dg]);
+        set_bkg_tile_xy(col + i - 1, row + 1, big_dig_b[dg]);
+        v /= 10;
+    }
+}
+
 /* --- HUD in the top strip (row 0). Relaxed: LVL nnn | B nn | m:ss
  *     Challenge:  SCnnnnn | B n | m:ss  (n = backtracks left)          --- */
 void draw_level(void) {
@@ -443,9 +471,13 @@ void dash(int8_t dr, int8_t dc) {
 
 /* --- title screen: path-drawn "NINE LINE" logo + blinking "PRESS START" --- */
 void draw_press(uint8_t vis) {
-    uint8_t i, col = (20 - PRESS_LEN) / 2;
-    for (i = 0; i < PRESS_LEN; i++)
-        set_bkg_tile_xy(col + i, 16, vis ? press_msg[i] : 0);
+    static const char *P = "PRESS START";
+    uint8_t i = 0, col = (20 - 11) / 2;
+    while (P[i]) {
+        set_bkg_tile_xy(col + i, 14, vis ? big_top(P[i]) : 0);
+        set_bkg_tile_xy(col + i, 15, vis ? big_bot(P[i]) : 0);
+        i++;
+    }
 }
 
 void title_screen(void) {
@@ -482,15 +514,23 @@ uint8_t choose(const char *const *items, uint8_t n, uint8_t allow_back) {
 
     HIDE_SPRITES;
     init_bkg(0);
-    print_str(6, 2, "NINELINE");
-    for (i = 0; i < n; i++) print_str(6, 7 + i * 2, items[i]);
+    {                                       /* path-style NINELINE heading (rows 1..3) */
+        uint8_t tx, ty;
+        for (ty = 0; ty < MENULOGO_TH; ty++)
+            for (tx = 0; tx < MENULOGO_TW; tx++)
+                set_bkg_tile_xy(tx, 1 + ty, menulogo_map[ty * MENULOGO_TW + tx]);
+    }
+    for (i = 0; i < n; i++) print_big(6, 6 + i * 3, items[i]);
     BGP_REG = 0xE4;
 
     while (1) {
         uint8_t keys = joypad();
         uint8_t pressed = keys & ~prev;
         prev = keys;
-        for (i = 0; i < n; i++) set_bkg_tile_xy(4, 7 + i * 2, i == sel ? ARROW : 0);
+        for (i = 0; i < n; i++) {           /* tall selector aligned with the text */
+            set_bkg_tile_xy(4, 6 + i * 3, i == sel ? ARROW_T : 0);
+            set_bkg_tile_xy(4, 7 + i * 3, i == sel ? ARROW_B : 0);
+        }
         if ((pressed & J_UP) && sel > 0)            { sel--; blip(1750); }
         else if ((pressed & J_DOWN) && sel < n - 1) { sel++; blip(1750); }
         else if (pressed & (J_START | J_A))         { blip(1923); return sel; }
@@ -500,14 +540,16 @@ uint8_t choose(const char *const *items, uint8_t n, uint8_t allow_back) {
 }
 
 void hiscores_screen(void) {
-    uint8_t prev = joypad(), i;
+    uint8_t prev = joypad(), i, row;
     init_bkg(0);
-    print_str(5, 2, "HIGHSCORES");
+    print_big(5, 0, "HIGHSCORES");
     for (i = 0; i < HS_COUNT; i++) {
-        set_bkg_tile_xy(5, 6 + i * 2, glyph_digit[i + 1]);   /* rank 1..5 */
-        print_num5(9, 6 + i * 2, hi[i]);
+        row = 3 + i * 2;                                     /* big rows: 3,5,7,9,11 */
+        set_bkg_tile_xy(3, row,     big_dig_t[i + 1]);       /* rank 1..5 */
+        set_bkg_tile_xy(3, row + 1, big_dig_b[i + 1]);
+        big_num5(6, row, hi[i]);
     }
-    print_str(4, 17, "PRESS START");
+    print_big((20 - 11) / 2, 14, "PRESS START");
     BGP_REG = 0xE4;
     while (1) {
         uint8_t keys = joypad();
@@ -522,10 +564,10 @@ void gameover_screen(uint16_t score) {
     uint8_t prev = joypad();
     HIDE_SPRITES;
     init_bkg(0);
-    print_str(6, 4, "GAME OVER");
-    print_str(4, 8,  "SCORE");  print_num5(11, 8,  score);
-    print_str(4, 10, "BEST");   print_num5(11, 10, hi[0]);
-    print_str(4, 15, "PRESS START");
+    print_big((20 - 9) / 2, 2, "GAME OVER");
+    print_big(2, 6, "SCORE");  big_num5(9, 6, score);
+    print_big(2, 9, "BEST");   big_num5(9, 9, hi[0]);
+    print_big((20 - 11) / 2, 13, "PRESS START");
     BGP_REG = 0xE4;
     while (1) {
         uint8_t keys = joypad();
@@ -552,6 +594,7 @@ void run_game(void) {
     if (order == ORDER_SEQ)  cur_level = 0;
     else                        cur_level = random_level();
 
+    init_bkg(0);                 /* clear menu remnants outside the grid margins */
     SHOW_SPRITES;
     load_level(cur_level);
 

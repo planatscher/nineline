@@ -173,6 +173,37 @@ def arrow_tile():                          # menu selector, points right
             g[r][2 + c] = LINE
     return g
 ARROW = intern(arrow_tile())
+
+def big_arrow():                            # tall right-pointing selector (8x16)
+    g = [[0] * 8 for _ in range(16)]
+    for y in range(16):
+        w = int(7.5 - abs(y - 7.5))         # widest at the vertical centre (tip)
+        for x in range(max(0, w)):
+            g[y][x] = LINE
+    return intern(g[0:8]), intern(g[8:16])
+ARROW_T, ARROW_B = big_arrow()
+
+# --- double-size font for menu / high-score / game-over screens.
+#     Each glyph is the 3x5 font scaled x2 into 8x16 = two stacked 8x8 tiles. ---
+def big_glyph(pat):
+    g = [[0] * 8 for _ in range(16)]
+    for dr, line in enumerate(pat):
+        for dc, ch in enumerate(line):
+            if ch == '1':
+                for yy in range(2):
+                    for xx in range(2):
+                        g[3 + dr * 2 + yy][1 + dc * 2 + xx] = LINE
+    return intern(g[0:8]), intern(g[8:16])
+# Only the letters that actually appear in menu / high-score / game-over text.
+BIG_USED = set("ABCEFGHILMNOPRSTUV")     # D J K Q W X Y Z are never shown big
+BIG_LET_T, BIG_LET_B = [0] * 26, [0] * 26
+for i in range(26):
+    ch = chr(65 + i)
+    if ch in BIG_USED:
+        BIG_LET_T[i], BIG_LET_B[i] = big_glyph(LETTERS[ch])
+BIG_DIG_T, BIG_DIG_B = [0] * 10, [0] * 10
+for i in range(10):
+    BIG_DIG_T[i], BIG_DIG_B[i] = big_glyph(FONT[i])
 # --- big "NINE / LINE" logo drawn as the game's own path: thick round-capped
 #     strokes with fat node dots. Letters are line segments on a 3x5 node grid. ---
 STROKES = {
@@ -228,6 +259,66 @@ def render_logo():
             m.append(intern(tile))
     return m, TW, TH
 logo_map, LOGO_TW, LOGO_TH = render_logo()
+
+def render_menu_logo():
+    """Compact one-line path-style 'NINELINE' for the menu heading."""
+    word = "NINELINE"
+    TW, TH = 20, 3
+    W, H = TW * 8, TH * 8
+    cv = [[0] * W for _ in range(H)]
+    ux, uy, sr, nr = 6, 5, 1.15, 2.7        # thin strokes, fat endpoint nodes
+    def dseg(px, py, ax, ay, bx, by):
+        dx, dy = bx - ax, by - ay
+        dd = dx * dx + dy * dy
+        if dd == 0:
+            return math.hypot(px - ax, py - ay)
+        t = ((px - ax) * dx + (py - ay) * dy) / dd
+        t = 0.0 if t < 0 else 1.0 if t > 1 else t
+        return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+    def stroke(ax, ay, bx, by):
+        x0, x1 = int(min(ax, bx) - sr - 1), int(max(ax, bx) + sr + 2)
+        y0, y1 = int(min(ay, by) - sr - 1), int(max(ay, by) + sr + 2)
+        for py in range(max(0, y0), min(H, y1)):
+            for px in range(max(0, x0), min(W, x1)):
+                if dseg(px + 0.5, py + 0.5, ax, ay, bx, by) <= sr:
+                    cv[py][px] = LINE
+    def node(nx, ny):
+        for py in range(max(0, int(ny - nr - 1)), min(H, int(ny + nr + 2))):
+            for px in range(max(0, int(nx - nr - 1)), min(W, int(nx + nr + 2))):
+                if (px + 0.5 - nx) ** 2 + (py + 0.5 - ny) ** 2 <= nr * nr:
+                    cv[py][px] = LINE
+    # proportional spacing: advance by each letter's real ink width + a fixed
+    # gap, so a narrow 'I' doesn't leave big holes beside it.
+    def lbounds(ch):
+        cols = [p[0] for seg in STROKES[ch] for p in seg]
+        return min(cols), max(cols)
+    GAP = 1.0
+    xs, x = [], 0.0
+    for i, ch in enumerate(word):
+        xs.append(x)
+        if i < len(word) - 1:
+            x += (lbounds(ch)[1] - lbounds(word[i + 1])[0] + GAP) * ux
+    l0 = lbounds(word[0])[0]
+    rN = lbounds(word[-1])[1]
+    ink_w = (xs[-1] + rN * ux) - (xs[0] + l0 * ux)
+    ox = (W - ink_w) / 2 - (xs[0] + l0 * ux)
+    oy = (H - 4 * uy) // 2
+    for i, ch in enumerate(word):
+        lx = xs[i] + ox
+        nodes = set()
+        for (a, b) in STROKES[ch]:
+            ax, ay = lx + a[0]*ux, oy + a[1]*uy
+            bx, by = lx + b[0]*ux, oy + b[1]*uy
+            stroke(ax, ay, bx, by)
+            nodes.add((ax, ay)); nodes.add((bx, by))
+        for (nx, ny) in nodes:
+            node(nx, ny)
+    m = []
+    for ty in range(TH):
+        for tx in range(TW):
+            m.append(intern([[cv[ty*8 + y][tx*8 + x] for x in range(8)] for y in range(8)]))
+    return m, TW, TH
+menulogo_map, MENULOGO_TW, MENULOGO_TH = render_menu_logo()
 
 PRESS = "PRESS START"
 press = [0 if ch == ' ' else intern(glyph_tile(LETTERS[ch])) for ch in PRESS]
@@ -289,11 +380,18 @@ with open("gfx.h", "w") as f:
     f.write(f"#define GLYPH_B {GLYPH_B}\n#define GLYPH_COLON {GLYPH_COLON}\n")
     f.write(f"#define STAR_FULL {STAR_FULL}\n#define STAR_EMPTY {STAR_EMPTY}\n")
     f.write(f"#define ARROW {ARROW}\n")
+    f.write(f"#define ARROW_T {ARROW_T}\n#define ARROW_B {ARROW_B}\n")
     f.write(f"#define LOGO_TW {LOGO_TW}\n#define LOGO_TH {LOGO_TH}\n")
     f.write(f"#define PRESS_LEN {len(press)}\n\n")
     f.write(emit_bytes("glyph_digit", GLYPH_DIGIT) + "\n\n")
     f.write(emit_bytes("font_letter", FONT_LETTER) + "\n\n")
+    f.write(emit_bytes("big_let_t", BIG_LET_T) + "\n\n")
+    f.write(emit_bytes("big_let_b", BIG_LET_B) + "\n\n")
+    f.write(emit_bytes("big_dig_t", BIG_DIG_T) + "\n\n")
+    f.write(emit_bytes("big_dig_b", BIG_DIG_B) + "\n\n")
+    f.write(f"#define MENULOGO_TW {MENULOGO_TW}\n#define MENULOGO_TH {MENULOGO_TH}\n\n")
     f.write(emit_bytes("logo_map", logo_map) + "\n\n")
+    f.write(emit_bytes("menulogo_map", menulogo_map) + "\n\n")
     f.write(emit_bytes("press_msg", press) + "\n\n")
     for nm, arr in (("empty_tl",E_TL),("empty_tr",E_TR),("empty_bl",E_BL),("empty_br",E_BR),
                     ("conn_tl",C_TL),("conn_tr",C_TR),("conn_bl",C_BL),("conn_br",C_BR)):
