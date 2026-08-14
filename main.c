@@ -17,9 +17,25 @@
 #include "paths.h"
 #include "gbt_player.h"
 
-/* music track (GBT-Player data lives in ROM bank 3) */
-extern const unsigned char *const songa_Data[];
-#define SONG_BANK 3
+/* 7 rotating music tracks (GBT-Player data in ROM banks 4-5). A fresh track
+ * starts with each new level (see advance_level / play_song). */
+#define N_SONGS    7
+#define SONG_SPEED 7
+#define SONG_START 4      /* index of track 18 in song_data[] -> plays first */
+#define SONG_EVERY 3      /* advance to the next track every N levels         */
+extern const unsigned char *const mus1_Data[];
+extern const unsigned char *const mus4_Data[];
+extern const unsigned char *const mus6_Data[];
+extern const unsigned char *const mus16_Data[];
+extern const unsigned char *const mus18_Data[];
+extern const unsigned char *const mus20_Data[];
+extern const unsigned char *const mus21_Data[];
+const unsigned char *const *const song_data[N_SONGS] = {
+    mus1_Data, mus4_Data, mus6_Data, mus16_Data, mus18_Data, mus20_Data, mus21_Data
+};
+const uint8_t song_bank[N_SONGS] = { 4, 4, 4, 4, 5, 5, 5 };
+uint8_t cur_song;
+uint8_t song_ctr;         /* levels played on the current track */
 
 /* connection / wall bits */
 #define C_UP     1
@@ -291,16 +307,43 @@ void blip(uint16_t freq) {
     NR44_REG = 0xC0;                       /* trigger + length-enable */
 }
 
-void win_jingle(void) {                    /* a brighter, slightly longer burst */
-    NR51_REG |= 0x88;
-    NR41_REG = 0x18;
-    NR42_REG = 0xF4;
-    NR43_REG = 0x22;
-    NR44_REG = 0xC0;
-}
-
 /* advance the music one frame; call once per rendered frame after vsync() */
 void music_update(void) { gbt_update(); }
+
+/* start playing song `i` from the rotation (loops until the next change). */
+void play_song(uint8_t i) {
+    gbt_play(song_data[i], song_bank[i], SONG_SPEED);
+    gbt_loop(1);
+    gbt_enable_channels(GBT_CHAN_1 | GBT_CHAN_2 | GBT_CHAN_3);
+}
+
+/* juice: collecting a numbered checkpoint gives a quick bounce + bright click. */
+void checkpoint_pop(uint8_t n, uint8_t r, uint8_t c) {
+    static const uint8_t up[6] = { 2, 4, 4, 3, 1, 0 };   /* hop up, settle back */
+    uint8_t i, x = SPR_X(c), y = SPR_Y(r), base = NUM_OAM(n);
+    NR51_REG |= 0x88; NR41_REG = 0x30; NR42_REG = 0xF3;  /* first click */
+    NR43_REG = 0x30; NR44_REG = 0xC0;
+    for (i = 0; i < 6; i++) {
+        move_quad(base, x, y - up[i]);
+        if (i == 2) { NR43_REG = 0x18; NR44_REG = 0xC0; }   /* brighter 2nd click */
+        vsync(); music_update();
+    }
+    move_quad(base, x, y);                               /* restore position */
+}
+
+/* juice: level-clear fanfare -- board pulse + a short rising arpeggio, then
+ * it settles on the inverted "you won" palette. */
+void win_fanfare(void) {
+    static const uint8_t note[4] = { 0x30, 0x28, 0x1C, 0x10 };  /* rising */
+    uint8_t i, j;
+    for (i = 0; i < 4; i++) {
+        NR51_REG |= 0x88; NR41_REG = 0x10; NR42_REG = 0xF4;
+        NR43_REG = note[i]; NR44_REG = 0xC0;
+        BGP_REG = (i & 1) ? 0x1B : 0xE4;                 /* pulse light<->invert */
+        for (j = 0; j < 4; j++) { vsync(); music_update(); }
+    }
+    BGP_REG = 0x1B;                                      /* settle: fanfare invert */
+}
 
 /* a random level index, never the one we're already on */
 uint16_t random_level(void) {
@@ -480,7 +523,9 @@ void try_move(int8_t dr, int8_t dc) {
         } else {
             draw_stars(stars);                       /* relaxed: show the rating */
         }
-        win_jingle();
+        win_fanfare();
+    } else if (n != 0) {
+        checkpoint_pop(n, nr, nc);                   /* collected a checkpoint */
     } else {
         blip(1750);                                  /* higher blip = step */
     }
@@ -709,6 +754,11 @@ void redraw_board(void) {                             /* restore the player's ow
 void advance_level(void) {
     if (order == ORDER_SEQ) cur_level = (cur_level + 1) % N_LEVELS;
     else                       cur_level = random_level();
+    if (++song_ctr >= SONG_EVERY) {                  /* new track every SONG_EVERY levels */
+        song_ctr = 0;
+        cur_song = (cur_song + 1) % N_SONGS;
+        play_song(cur_song);
+    }
     load_level(cur_level);
 }
 
@@ -807,10 +857,11 @@ void main(void) {
     DISPLAY_ON;
     HIDE_SPRITES;
 
-    /* start the music (channels 1-3); reserve channel 4 for our SFX */
-    gbt_play(songa_Data, SONG_BANK, 7);
-    gbt_loop(1);
-    gbt_enable_channels(GBT_CHAN_1 | GBT_CHAN_2 | GBT_CHAN_3);
+    /* start the music (channels 1-3); SFX use the noise channel (4).
+       Boots on track 18; rotates every SONG_EVERY levels. */
+    cur_song = SONG_START;
+    song_ctr = 0;
+    play_song(cur_song);
 
     hs_load();
     title_screen();

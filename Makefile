@@ -6,12 +6,15 @@ ROM    = nineline.gb
 
 # Sources: game code, banked level data, GBT-Player runtime, and one song.
 # .s / banked .c files each land in their own ROM bank.
-SRCS   = main.c levels.c paths.c song_a.c gbt_player.s gbt_player_bank1.s
-OBJS   = main.o levels.o paths.o song_a.o gbt_player.o gbt_player_bank1.o
+# 7 rotating music tracks live in banks 4 (mus_1/4/6/16) and 5 (mus_18/20/21).
+SONGS  = mus_1.c mus_4.c mus_6.c mus_16.c mus_18.c mus_20.c mus_21.c
+SONGO  = mus_1.o mus_4.o mus_6.o mus_16.o mus_18.o mus_20.o mus_21.o
+SRCS   = main.c levels.c paths.c $(SONGS) gbt_player.s gbt_player_bank1.s
+OBJS   = main.o levels.o paths.o $(SONGO) gbt_player.o gbt_player_bank1.o
 
-# MBC1 + RAM + BATTERY (0x03), 4 ROM banks (64KB: banks 0-3 hold everything),
-# 1 SRAM bank. (Content is ~28KB; 4 banks is the power-of-two floor with music.)
-LCCFLAGS = -Wl-yt0x03 -Wl-yo4 -Wm-ya1 -Wl-j -Wm-ynNINELINE
+# MBC1 + RAM + BATTERY (0x03), 8 ROM banks (128KB): banks 0-3 = code/tiles,
+# player, levels, paths; banks 4-5 = the 7 songs.  1 SRAM bank.
+LCCFLAGS = -Wl-yt0x03 -Wl-yo8 -Wm-ya1 -Wl-j -Wm-ynNINELINE
 
 all: $(ROM)
 
