@@ -25,7 +25,7 @@ Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 
   - **Challenge** — start with **3 lives** and **5 backtracks**; clearing a level refills backtracks (+2, and always to at least 4). Get stuck with no backtracks and you lose a life; lose all three and it's game over. Earn an **extra life every 200 points**. Scored, with a countdown per level.
 - **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Free in Train; caps the level to 1 star in Challenge.
 - **Scoring & high scores** — `max(0, 120 − seconds) + 10 × stars` per level (0–3 stars by how few undos you used), with a **battery-backed** top-5 table that survives power-off.
-- **Music** (GBT-Player) on channels 1–3, with sound effects on the noise channel.
+- **Rotating soundtrack** — 7 Game Boy tracks (GBT-Player, channels 1–3) that change as you progress, with sound effects on the noise channel.
 - Full-screen 16×16 board, rounded path rendering, and a path-drawn logo.
 
 ## Controls
@@ -98,9 +98,9 @@ The Game Boy only ever stores the finished numbers + walls (26 bytes per level).
 
 ## Credits
 
-- **Music — “GB Studio Tracks Vol. 1” by Victor Valdez (Mr. V / VHVS).**
-  A free asset pack of Game Boy tracks: <https://victorvaldez.itch.io/gb-studio-tracks-vol-1>
-  Please support the artist. The music is **not** covered by this project's MIT license.
+- **Music — “Mr. V’s Jukebox” by Victor Valdez (Mr. V / VHVS).**
+  A free asset pack of Game Boy tracks: <https://victorvaldez.itch.io/mrvsjukebox>
+  NINELINE uses 7 of these tracks, rotating as you play. Please support the artist. The music is **not** covered by this project's MIT license.
 - **[GBT-Player](https://github.com/AntonioND/gbt-player)** by Antonio Niño Díaz — MIT
   (the music engine; `gbt_player.*`). See [`licenses/gbt-player-LICENSE.txt`](licenses/gbt-player-LICENSE.txt).
 - **[GBDK-2020](https://github.com/gbdk-2020/gbdk-2020)** — the toolchain/SDK (not bundled here).
