@@ -17,8 +17,9 @@
 #include "paths.h"
 #include "gbt_player.h"
 
-/* 7 rotating music tracks (GBT-Player data in ROM banks 4-5). A fresh track
- * starts with each new level (see advance_level / play_song). */
+/* 7 music tracks (GBT-Player data in ROM banks 4-5).  Each level maps to a
+ * fixed track via song_for_level() so a given level always sounds the same and
+ * Adventure matches Challenge; the track changes every SONG_EVERY levels. */
 #define N_SONGS    7
 #define SONG_SPEED 7
 #define SONG_START 4      /* index of track 18 in song_data[] -> plays first */
@@ -34,8 +35,7 @@ const unsigned char *const *const song_data[N_SONGS] = {
     mus1_Data, mus4_Data, mus6_Data, mus16_Data, mus18_Data, mus20_Data, mus21_Data
 };
 const uint8_t song_bank[N_SONGS] = { 4, 4, 4, 4, 5, 5, 5 };
-uint8_t cur_song;
-uint8_t song_ctr;         /* levels played on the current track */
+uint8_t cur_song;         /* track currently playing (index into song_data[]) */
 
 /* connection / wall bits */
 #define C_UP     1
@@ -372,6 +372,16 @@ void play_song(uint8_t i) {
     gbt_enable_channels(GBT_CHAN_1 | GBT_CHAN_2 | GBT_CHAN_3);
 }
 
+/* fixed track for a level: same sequence as Challenge (starts on SONG_START,
+ * advances every SONG_EVERY levels), so a level always plays the same track. */
+uint8_t song_for_level(uint16_t lvl) {
+    return (uint8_t)((SONG_START + lvl / SONG_EVERY) % N_SONGS);
+}
+void set_level_song(uint16_t lvl) {      /* switch track only if it changes */
+    uint8_t want = song_for_level(lvl);
+    if (want != cur_song) { cur_song = want; play_song(want); }
+}
+
 /* juice: collecting a numbered checkpoint gives a quick bounce + bright click. */
 void checkpoint_pop(uint8_t n, uint8_t r, uint8_t c) {
     static const uint8_t up[6] = { 2, 4, 4, 3, 1, 0 };   /* hop up, settle back */
@@ -405,6 +415,7 @@ void load_level(uint16_t idx) {
     uint8_t r, c, n;
     const Level *L = &levels[idx];
 
+    set_level_song(idx);            /* this level's fixed track (before bank reads) */
     SWITCH_ROM(LEVELS_BANK);        /* level table lives in its own bank */
     num_count = L->num_count;
 
@@ -804,12 +815,7 @@ void redraw_board(void) {                             /* restore the player's ow
 
 void advance_level(void) {
     cur_level = (cur_level + 1) % N_LEVELS;
-    if (++song_ctr >= SONG_EVERY) {                  /* new track every SONG_EVERY levels */
-        song_ctr = 0;
-        cur_song = (cur_song + 1) % N_SONGS;
-        play_song(cur_song);
-    }
-    load_level(cur_level);
+    load_level(cur_level);                           /* load_level picks the track */
 }
 
 /* Play sequential levels from `start`.  `single` = replay one level then return
@@ -1024,10 +1030,9 @@ void main(void) {
     DISPLAY_ON;
     HIDE_SPRITES;
 
-    /* start the music (channels 1-3); SFX use the noise channel (4).
-       Boots on track 18; rotates every SONG_EVERY levels. */
+    /* start the menu music (channels 1-3); SFX use the noise channel (4).
+       Each level then picks its own fixed track via load_level/song_for_level. */
     cur_song = SONG_START;
-    song_ctr = 0;
     play_song(cur_song);
 
     hs_load();
