@@ -23,7 +23,7 @@ Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 
 - **Two modes:**
   - **Adventure** — a relaxed run through all 500 in order: unlimited undo, no fail state. It **saves your progress** to battery RAM (best star rating per level). **Continue** resumes at your first unsolved level; **Replay** opens a scrollable list of your solved levels — revisit any of them to chase a cleaner, higher-star clear. A live star rating in the HUD shows what you'd earn right now.
   - **Challenge** — a scored run from level 1: start with **3 lives** and **5 backtracks** (clearing a level refills them +2, always to at least 4). Get stuck with no backtracks and you lose a life; lose all three and it's game over. Earn an **extra life every 200 points**, with a per-level countdown. Feeds the top-5 high-score table.
-- **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Free in Adventure; caps the level to 1 star in Challenge.
+- **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Using one caps that level to 1 star (in both modes).
 - **Scoring & high scores** — `max(0, 120 − seconds) + 10 × stars` per level (0–3 stars by how few undos you used), with a **battery-backed** top-5 table that survives power-off.
 - **Rotating soundtrack** — 7 Game Boy tracks (GBT-Player, channels 1–3) that change as you progress, with sound effects on the noise channel.
 - Full-screen 16×16 board, rounded path rendering, and a path-drawn logo.
