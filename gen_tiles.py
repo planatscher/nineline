@@ -118,6 +118,19 @@ DIGITS = {
     9:["111","101","111","001","111"],
 }
 
+# Bold 5x7 digits for the (ring-less) grid numbers -- scaled x2 they fill the cell.
+BIGDIGITS = {
+    1:["00100","01100","00100","00100","00100","00100","01110"],
+    2:["01110","10001","00001","00110","01000","10000","11111"],
+    3:["11110","00001","00001","01110","00001","00001","11110"],
+    4:["00010","00110","01010","10010","11111","00010","00010"],
+    5:["11111","10000","11110","00001","00001","10001","01110"],
+    6:["00110","01000","10000","11110","10001","10001","01110"],
+    7:["11111","00001","00010","00100","01000","01000","01000"],
+    8:["01110","10001","10001","01110","10001","10001","01110"],
+    9:["01110","10001","10001","01111","00001","00010","01100"],
+}
+
 # --- 3x5 glyph patterns (source for the big double-height font) ---
 FONT = {
     'L':["100","100","100","100","111"], 'V':["101","101","101","010","010"],
@@ -341,24 +354,30 @@ def disc16(n):
     # A LIGHT disc (shade 1) with a thick BLACK ring (shade 3) + BLACK digit reads
     # far better on a real DMG than a light digit on a dark disc: dark-on-light
     # numerals stay crisp, and the ring makes the token pop off the light board.
-    # Sprite palette index 0 is transparent, so a real white fill is impossible with
-    # the default palette. We instead fill with index 1 (BORDER) and remap the OBJECT
-    # palette (OBP0=0xE0 in main.c) so index 1 renders as WHITE.  Result: a SOLID
-    # opaque white disc with a black ring + black digit = max contrast, no artifacts.
-    g = [[0]*16 for _ in range(16)]          # 0 = transparent outside the disc
-    cx = cy = 7.5
-    for r in range(16):
-        for c in range(16):
-            d = ((r-cy)**2 + (c-cx)**2) ** 0.5
-            if d <= 7.4:
-                g[r][c] = LINE if d >= 6.0 else BORDER   # black ring / white (idx1) fill
-    for dr, line in enumerate(DIGITS[n]):    # 3x5 digit scaled x2 -> 6x10
+    # No circle: just a big bold BLACK number (index 3) with a thin WHITE outline
+    # (index 1, remapped to white via OBP0=0xE0 in main.c).  On the light board the
+    # outline is invisible; where the path runs behind the number it separates the
+    # black digit from the black line so the numeral stays crisp.
+    g = [[0]*16 for _ in range(16)]          # 0 = transparent
+    pat = BIGDIGITS[n]                        # 5 wide x 7 tall
+    ox, oy = 3, 1                             # x2 -> 10x14, centred in the 16x16 cell
+    for dr, line in enumerate(pat):
         for dc, ch in enumerate(line):
             if ch == '1':
                 for yy in range(2):
                     for xx in range(2):
-                        g[3 + dr*2 + yy][5 + dc*2 + xx] = LINE   # BLACK digit (idx3)
-    return g
+                        g[oy + dr*2 + yy][ox + dc*2 + xx] = LINE   # black stroke
+    # thin (1px) white OUTLINE around the strokes (idx1 -> white via OBP0).
+    # Invisible on an empty cell (white == board); where the path runs behind the
+    # number it separates the black digit from the black line.
+    out = [row[:] for row in g]
+    for r in range(16):
+        for c in range(16):
+            if g[r][c] == 0 and any(
+                    0 <= r+dr < 16 and 0 <= c+dc < 16 and g[r+dr][c+dc] == LINE
+                    for dr in (-1, 0, 1) for dc in (-1, 0, 1)):
+                out[r][c] = BORDER           # white halo (idx1)
+    return out
 
 def cursor_tile():                        # top-left corner bracket (flipped for others)
     g = [[0]*8 for _ in range(8)]
