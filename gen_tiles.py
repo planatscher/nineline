@@ -150,6 +150,18 @@ def star_tile(color):
 STAR_FULL  = intern(star_tile(LINE))       # earned  = black star
 STAR_EMPTY = intern(star_tile(BORDER))     # unearned = faint star
 
+# 2-tile-tall star pair: the 8px star centred across a 16px column so it lines
+# up with the vertical centre of a big (2-tall) number in list rows.
+def star_pair(color):
+    g = [[0] * 8 for _ in range(16)]
+    for r, line in enumerate(STAR):
+        for c, ch in enumerate(line):
+            if ch == '#':
+                g[4 + r][c] = color
+    return intern(g[0:8]), intern(g[8:16])
+STAR_FT, STAR_FB = star_pair(LINE)         # full  top / bottom
+STAR_ET, STAR_EB = star_pair(BORDER)       # empty top / bottom
+
 # --- directional hint arrows: full 16x16 cell markers, one per direction.
 # BG tiles can't be flipped on DMG, so all four are baked explicitly. Each is a
 # solid black arrow on a light-outlined pad so it reads over empty AND path cells.
@@ -213,7 +225,7 @@ def big_glyph(pat):
                         g[3 + dr * 2 + yy][1 + dc * 2 + xx] = LINE
     return intern(g[0:8]), intern(g[8:16])
 # Only the letters that actually appear in menu / high-score / game-over text.
-BIG_USED = set("ABCDEFGHILMNOPRSTUVWY")  # J K Q X Z are never shown big
+BIG_USED = set("ABCDEFGHIKLMNOPRSTUVWY")  # J Q X Z are never shown big
 BIG_LET_T, BIG_LET_B = [0] * 26, [0] * 26
 for i in range(26):
     ch = chr(65 + i)
@@ -416,6 +428,8 @@ with open("gfx.h", "w") as f:
     f.write(f"#define N_DISC_TILES {len(discs)}\n\n")
     f.write(emit_tiles("bg_tiles", tiles) + "\n\n")
     f.write(f"#define STAR_FULL {STAR_FULL}\n#define STAR_EMPTY {STAR_EMPTY}\n")
+    f.write(f"#define STAR_FT {STAR_FT}\n#define STAR_FB {STAR_FB}\n")
+    f.write(f"#define STAR_ET {STAR_ET}\n#define STAR_EB {STAR_EB}\n")
     f.write(f"#define ARROW_T {ARROW_T}\n#define ARROW_B {ARROW_B}\n")
     f.write(f"#define BIG_COLON_T {BIG_COLON_T}\n#define BIG_COLON_B {BIG_COLON_B}\n")
     f.write(f"#define BIG_HEART_T {BIG_HEART_T}\n#define BIG_HEART_B {BIG_HEART_B}\n")

@@ -13,17 +13,17 @@ Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 
   &nbsp;
   <img src="media/menu.png" width="240" alt="Menu">
   &nbsp;
-  <img src="media/howto.png" width="240" alt="How to play">
+  <img src="media/replay.png" width="240" alt="Replay a solved level">
 </p>
 
 ## Features
 
 - **500 provably-unique levels** — each is verified by an offline solver to have a *single* solution, so every move is a real deduction (no "close enough" paths).
 - **Difficulty curve** — levels are sorted **easy → hard**: gentle, wall-heavy boards early; wide-open boards (as few as 4 walls) late.
-- **Two ways to play** (pick the level order — **Marathon** = 1→500 in order, **Shuffle** = random — for either):
-  - **Train** — relaxed, unlimited undo, no timer pressure.
-  - **Challenge** — start with **3 lives** and **5 backtracks**; clearing a level refills backtracks (+2, and always to at least 4). Get stuck with no backtracks and you lose a life; lose all three and it's game over. Earn an **extra life every 200 points**. Scored, with a countdown per level.
-- **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Free in Train; caps the level to 1 star in Challenge.
+- **Two modes:**
+  - **Adventure** — a relaxed run through all 500 in order: unlimited undo, no fail state. It **saves your progress** to battery RAM (best star rating per level). **Continue** resumes at your first unsolved level; **Replay** opens a scrollable list of your solved levels — revisit any of them to chase a cleaner, higher-star clear. A live star rating in the HUD shows what you'd earn right now.
+  - **Challenge** — a scored run from level 1: start with **3 lives** and **5 backtracks** (clearing a level refills them +2, always to at least 4). Get stuck with no backtracks and you lose a life; lose all three and it's game over. Earn an **extra life every 200 points**, with a per-level countdown. Feeds the top-5 high-score table.
+- **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Free in Adventure; caps the level to 1 star in Challenge.
 - **Scoring & high scores** — `max(0, 120 − seconds) + 10 × stars` per level (0–3 stars by how few undos you used), with a **battery-backed** top-5 table that survives power-off.
 - **Rotating soundtrack** — 7 Game Boy tracks (GBT-Player, channels 1–3) that change as you progress, with sound effects on the noise channel.
 - Full-screen 16×16 board, rounded path rendering, and a path-drawn logo.
@@ -47,7 +47,7 @@ Because every level has exactly **one** solution, any wrong move eventually leav
 - **Still on track** → a single arrow on your current cell points to the correct next move.
 - **You went wrong earlier** → arrows trace *back* along your path to the last cell that was still correct, then a forward arrow there shows the direction you should have taken. In other words: "undo to here, then go this way."
 
-The clock keeps running while you peek, and in **Challenge** a hinted level is capped to 1 star — so a hint helps, but it isn't free.
+The clock keeps running while you peek, and a hinted level is **capped to 1 star** (in both modes) — so a hint helps, but it isn't free.
 
 ## Scoring
 
@@ -60,7 +60,7 @@ max(0, 120 − seconds)  +  10 × stars
 - **Time** — a per-level bonus that counts **down from 2:00**. Solve fast to keep it; it never goes negative.
 - **Stars** — **3** for a no-undo solve, **2** for ≤3 undos, **1** otherwise (a hint caps this at 1).
 
-Scores accumulate across a Challenge run and the top **5** are kept in battery-backed save RAM. Train is unscored — play it to learn a board with no pressure.
+Scores accumulate across a Challenge run and the top **5** are kept in battery-backed save RAM. Adventure is unscored — it tracks your best **star** rating per level instead, so you can go back and perfect earlier boards.
 
 ## Play it
 

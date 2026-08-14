@@ -43,9 +43,8 @@ uint8_t song_ctr;         /* levels played on the current track */
 #define C_LEFT   4
 #define C_RIGHT  8
 
-/* two independent choices: level ordering, and whether Challenge rules apply */
-#define ORDER_SEQ      0          /* Marathon: levels 1..N in order */
-#define ORDER_SHUFFLE  1          /* Shuffle:  random order         */
+/* Two modes: ADVENTURE (relaxed, sequential, saves progress) and CHALLENGE
+ * (lives + score run from level 1).  `challenge` below selects between them. */
 #define CHALLENGE_START_BT 5      /* backtracks you begin a Challenge run with */
 #define CHALLENGE_FLOOR    4      /* each level tops the budget up to at least this */
 #define CHALLENGE_REWARD   2      /* backtracks earned per level cleared */
@@ -86,8 +85,7 @@ uint8_t bt_streak;              /* 1 while in a consecutive-undo run       */
 uint16_t seconds;               /* elapsed seconds this level */
 uint8_t fcount;                 /* frames toward the next second */
 
-uint8_t order;                   /* ORDER_SEQ (Marathon) / ORDER_SHUFFLE */
-uint8_t challenge;               /* 1 = Challenge rules, 0 = relaxed (Train) */
+uint8_t challenge;               /* 1 = Challenge run, 0 = Adventure (relaxed) */
 uint8_t bt_left;                /* Challenge: backtracks remaining (budget) */
 uint16_t run_total;             /* Challenge: accumulated score this run    */
 uint8_t lives;                  /* Challenge: lives left (heart counter)     */
@@ -95,8 +93,17 @@ uint16_t next_life;             /* Challenge: score threshold for next +1 life *
 uint8_t game_over;
 uint16_t hi[HS_COUNT];          /* high-score table (descending)            */
 
+/* Adventure progress: 2 bits per level = best star rating (0 = unsolved).
+ * Solved levels are always a prefix 1..k, since Adventure is sequential. */
+#define PROG_BYTES ((N_LEVELS + 3) / 4)
+uint8_t prog[PROG_BYTES];
+
 /* battery-backed cartridge RAM lives at 0xA000 (MBC1+RAM+BATTERY) */
 #define SRAM ((uint8_t *)0xA000)
+/* SRAM map: [0..1] magic 'N''L'  [2..11] hi[5]  [12] progress guard  [13..] prog */
+#define PROG_GUARD_OFF 12
+#define PROG_DATA_OFF  13
+#define PROG_GUARD     0x51        /* bump if the progress format ever changes */
 
 void hs_load(void) {
     uint8_t i;
@@ -129,6 +136,41 @@ void hs_insert(uint16_t s) {
             hi[i] = s;
             return;
         }
+}
+
+/* --- Adventure progress (battery-backed) ------------------------------ */
+void prog_load(void) {
+    uint16_t i;
+    ENABLE_RAM;
+    if (SRAM[PROG_GUARD_OFF] == PROG_GUARD)
+        for (i = 0; i < PROG_BYTES; i++) prog[i] = SRAM[PROG_DATA_OFF + i];
+    else
+        for (i = 0; i < PROG_BYTES; i++) prog[i] = 0;   /* new/old cart */
+    DISABLE_RAM;
+}
+
+void prog_save(void) {
+    uint16_t i;
+    ENABLE_RAM;
+    SRAM[PROG_GUARD_OFF] = PROG_GUARD;
+    for (i = 0; i < PROG_BYTES; i++) SRAM[PROG_DATA_OFF + i] = prog[i];
+    DISABLE_RAM;
+}
+
+uint8_t prog_get(uint16_t lvl) {            /* best stars for a level, 0 = unsolved */
+    return (prog[lvl >> 2] >> ((lvl & 3) * 2)) & 3;
+}
+
+void prog_set(uint16_t lvl, uint8_t stars) {   /* keep the best rating */
+    uint8_t sh = (uint8_t)((lvl & 3) * 2);
+    if (stars > ((prog[lvl >> 2] >> sh) & 3))
+        prog[lvl >> 2] = (uint8_t)((prog[lvl >> 2] & ~(3 << sh)) | (stars << sh));
+}
+
+uint16_t first_unsolved(void) {             /* resume point; N_LEVELS = all done */
+    uint16_t i;
+    for (i = 0; i < N_LEVELS; i++) if (prog_get(i) == 0) return i;
+    return N_LEVELS;
 }
 
 /* top-left of a cell, in sprite coords (screen origin offset by 8,16) */
@@ -193,6 +235,15 @@ void big_num5(uint8_t col, uint8_t row, uint16_t v) {     /* 5 big digits */
         v /= 10;
     }
 }
+void big_num3(uint8_t col, uint8_t row, uint16_t v) {     /* 3 big digits */
+    uint8_t i, dg;
+    for (i = 3; i != 0; i--) {
+        dg = v % 10;
+        set_bkg_tile_xy(col + i - 1, row,     big_dig_t[dg]);
+        set_bkg_tile_xy(col + i - 1, row + 1, big_dig_b[dg]);
+        v /= 10;
+    }
+}
 
 /* --- Double-height HUD in rows 0-1.  Relaxed: LVL nnn | B nn | m:ss
  *     Challenge:  nnnnn(score) | B nn | HEART nn | m:ss                  --- */
@@ -208,22 +259,21 @@ void big2(uint8_t col, uint8_t v) {                    /* 2 big digits (clamped 
 }
 
 /* HUD shifted 1 col right (base col 1) so the row is centred on screen */
-void draw_level(void) {
+void draw_level(void) {                                /* Adventure: L + 3 digits */
     uint16_t lv = cur_level + 1;
-    print_big(2, 0, "LVL");
-    if (lv >= 100) big_dig(6, lv / 100); else big_cell(6, 0, 0);
-    if (lv >= 10)  big_dig(7, (lv / 10) % 10); else big_cell(7, 0, 0);
-    big_dig(8, lv % 10);
+    print_big(2, 0, "L");
+    big_dig(3, (uint8_t)((lv / 100) % 10));
+    big_dig(4, (uint8_t)((lv / 10) % 10));
+    big_dig(5, (uint8_t)(lv % 10));
 }
 
 void draw_score(void) {                                /* Challenge: cols 1-5 */
     big_num5(1, 0, run_total);
 }
 
-void draw_backtracks(void) {
-    uint8_t col = (challenge) ? 7 : 10;
-    print_big(col, 0, "B");
-    big2(col + 1, (challenge) ? bt_left : backtracks);
+void draw_backtracks(void) {                           /* Challenge: budget "B nn" */
+    print_big(7, 0, "B");
+    big2(8, bt_left);
 }
 
 void draw_lives(void) {                                /* heart + 2-digit count */
@@ -246,17 +296,22 @@ void draw_time(void) {
     big_dig(18, sc % 10);
 }
 
-void draw_stars(uint8_t n) {                           /* relaxed win: 3 stars @ B slot */
+/* Adventure HUD: live star rating (3 = no undo runs, 2 = <=3, else 1; a hint
+ * caps it to 1).  Uses the 2-tall centred star pair so it aligns with L nnn. */
+void draw_advstars(void) {
+    uint8_t n = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
     uint8_t i;
+    if (hinted && n > 1) n = 1;
     for (i = 0; i < 3; i++) {
-        set_bkg_tile_xy(10 + i, 0, i < n ? STAR_FULL : STAR_EMPTY);
-        set_bkg_tile_xy(10 + i, 1, 0);
+        uint8_t full = i < n;
+        set_bkg_tile_xy(9 + i, 0, full ? STAR_FT : STAR_ET);
+        set_bkg_tile_xy(9 + i, 1, full ? STAR_FB : STAR_EB);
     }
 }
 
 void draw_hud(void) {
     if (challenge) { draw_score(); draw_backtracks(); draw_lives(); }
-    else           { draw_level(); draw_backtracks(); }
+    else           { draw_level(); draw_advstars(); }
     draw_time();
 }
 
@@ -345,13 +400,6 @@ void win_fanfare(void) {
     BGP_REG = 0x1B;                                      /* settle: fanfare invert */
 }
 
-/* a random level index, never the one we're already on */
-uint16_t random_level(void) {
-    uint16_t r;
-    if (N_LEVELS <= 1) return 0;
-    do { r = randw() % N_LEVELS; } while (r == cur_level);
-    return r;
-}
 
 void load_level(uint16_t idx) {
     uint8_t r, c, n;
@@ -478,7 +526,7 @@ void try_move(int8_t dr, int8_t dc) {
             bt_streak = 1;
             backtracks++;
             if (challenge && bt_left) bt_left--;
-            draw_backtracks();
+            if (challenge) draw_backtracks(); else draw_advstars();
         }
         blip(1500);                                  /* lower blip = undo */
         return;
@@ -503,12 +551,10 @@ void try_move(int8_t dr, int8_t dc) {
 
     if (path_len == N_CELLS && grid_num[nr][nc] == num_count) {
         uint8_t stars = backtracks == 0 ? 3 : backtracks <= 3 ? 2 : 1;
+        uint8_t sc_stars = (hinted && stars > 1) ? 1 : stars;   /* a hint caps to 1 */
         won = 1;
         BGP_REG = 0x1B;                              /* invert = fanfare */
         if (challenge) {
-            /* a hint caps this level to 1 star (still worth clearing);
-               hints are free in TRAIN, so the penalty lives here only. */
-            uint8_t sc_stars = (hinted && stars > 1) ? 1 : stars;
             uint16_t s = (seconds < TIME_BONUS ? (uint16_t)(TIME_BONUS - seconds) : 0)
                          + (uint16_t)10 * sc_stars;
             if ((uint16_t)(run_total + s) < run_total) run_total = 0xFFFF;  /* clamp */
@@ -520,8 +566,10 @@ void try_move(int8_t dr, int8_t dc) {
                 next_life += EXTRA_LIFE_EVERY;
             }
             draw_score(); draw_backtracks(); draw_lives();
-        } else {
-            draw_stars(stars);                       /* relaxed: show the rating */
+        } else {                                     /* Adventure: save best stars */
+            prog_set(cur_level, sc_stars);
+            prog_save();
+            draw_advstars();                         /* reflect the final rating */
         }
         win_fanfare();
     } else if (n != 0) {
@@ -597,17 +645,20 @@ void title_screen(void) {
 
 /* Generic vertical menu under the NINELINE title. Returns the chosen index,
  * or 255 if B is pressed while allow_back is set. */
+/* path-style NINELINE heading (tile rows 1..3) */
+void draw_menulogo(void) {
+    uint8_t tx, ty;
+    for (ty = 0; ty < MENULOGO_TH; ty++)
+        for (tx = 0; tx < MENULOGO_TW; tx++)
+            set_bkg_tile_xy(tx, 1 + ty, menulogo_map[ty * MENULOGO_TW + tx]);
+}
+
 uint8_t choose(const char *const *items, uint8_t n, uint8_t allow_back) {
     uint8_t sel = 0, prev = joypad(), i;   /* ignore the button held on entry */
 
     HIDE_SPRITES;
     init_bkg(0);
-    {                                       /* path-style NINELINE heading (rows 1..3) */
-        uint8_t tx, ty;
-        for (ty = 0; ty < MENULOGO_TH; ty++)
-            for (tx = 0; tx < MENULOGO_TW; tx++)
-                set_bkg_tile_xy(tx, 1 + ty, menulogo_map[ty * MENULOGO_TW + tx]);
-    }
+    draw_menulogo();
     for (i = 0; i < n; i++) print_big(6, 6 + i * 3, items[i]);
     BGP_REG = 0xE4;
 
@@ -752,8 +803,7 @@ void redraw_board(void) {                             /* restore the player's ow
 }
 
 void advance_level(void) {
-    if (order == ORDER_SEQ) cur_level = (cur_level + 1) % N_LEVELS;
-    else                       cur_level = random_level();
+    cur_level = (cur_level + 1) % N_LEVELS;
     if (++song_ctr >= SONG_EVERY) {                  /* new track every SONG_EVERY levels */
         song_ctr = 0;
         cur_song = (cur_song + 1) % N_SONGS;
@@ -762,9 +812,10 @@ void advance_level(void) {
     load_level(cur_level);
 }
 
-/* Play with the current `order`/`challenge` until the player quits (SELECT)
- * or a Challenge run ends. */
-void run_game(void) {
+/* Play sequential levels from `start`.  `single` = replay one level then return
+ * (Adventure Replay); otherwise advance level-to-level until SELECT / game over.
+ * The `challenge` global selects Challenge rules vs relaxed Adventure. */
+void run_game(uint16_t start, uint8_t single) {
     uint8_t prev = joypad();
     uint8_t hinting = 0;
 
@@ -773,8 +824,7 @@ void run_game(void) {
         bt_left = CHALLENGE_START_BT; run_total = 0;
         lives = LIVES_START; next_life = EXTRA_LIFE_EVERY;
     }
-    if (order == ORDER_SEQ)  cur_level = 0;
-    else                        cur_level = random_level();
+    cur_level = start;
 
     init_bkg(0);                 /* clear menu remnants outside the grid margins */
     SHOW_SPRITES;
@@ -786,7 +836,10 @@ void run_game(void) {
         prev = keys;
 
         if (!won && (keys & J_START)) {              /* hold START = arrow hint */
-            if (!hinting) { hinting = 1; hinted = 1; blip(1900); draw_hint(); }
+            if (!hinting) {
+                hinting = 1; hinted = 1; blip(1900); draw_hint();
+                if (!challenge) draw_advstars();     /* a hint drops the rating to 1 */
+            }
             vsync(); music_update();
             continue;
         }
@@ -795,7 +848,10 @@ void run_game(void) {
         if (pressed & J_SELECT) break;               /* quit to menu */
 
         if (won) {
-            if (pressed & J_A) advance_level();      /* A = next level */
+            if (pressed & J_A) {                     /* A = next / done */
+                if (single) break;                   /* Replay: back to caller */
+                advance_level();
+            }
         } else {
             uint8_t fast = keys & J_A;               /* hold A to dash */
             if (pressed & J_UP)    { if (fast) dash(-1, 0); else try_move(-1, 0); }
@@ -826,6 +882,117 @@ void run_game(void) {
         vsync(); music_update();
     }
     HIDE_SPRITES;
+}
+
+/* Adventure > Replay: pick any already-solved level and play it again. */
+#define REPLAY_VIS 7                          /* list rows shown at once */
+#define REPLAY_Y0  2                          /* first list tile-row      */
+
+/* one list row: [arrow] LVL nnn  ***  at tile-row y (spans y..y+1) */
+void replay_row(uint16_t lv, uint16_t maxlvl, uint8_t y, uint8_t sel_lv) {
+    uint8_t c, s, st;
+    for (c = 1; c < 14; c++) { set_bkg_tile_xy(c, y, 0); set_bkg_tile_xy(c, y + 1, 0); }
+    if (lv >= maxlvl) return;                 /* empty row */
+    if (lv == sel_lv) { set_bkg_tile_xy(2, y, ARROW_T); set_bkg_tile_xy(2, y + 1, ARROW_B); }
+    big_num3(4, y, lv + 1);                    /* cols 4..6 */
+    st = prog_get(lv);
+    for (s = 0; s < 3; s++) {                   /* stars cols 9..11, centred on the pair */
+        uint8_t full = s < st;
+        set_bkg_tile_xy(9 + s, y,     full ? STAR_FT : STAR_ET);
+        set_bkg_tile_xy(9 + s, y + 1, full ? STAR_FB : STAR_EB);
+    }
+}
+
+/* Adventure > Replay: scrollable list of solved levels with their best stars. */
+void replay_picker(void) {
+    uint16_t maxlvl = first_unsolved();      /* solved levels are 0..maxlvl-1 */
+    uint16_t sel = 0, top = 0;
+    uint8_t prev, i, redraw = 1;
+
+    HIDE_SPRITES;
+    init_bkg(0);
+    if (maxlvl == 0) {                       /* nothing solved yet */
+        print_big((20 - 9) / 2, 6, "NO LEVELS");
+        print_big((20 - 6) / 2, 8, "SOLVED");
+        print_big((20 - 11) / 2, 12, "PRESS START");
+        BGP_REG = 0xE4;
+        prev = joypad();
+        while (1) {
+            uint8_t k = joypad(), p = k & ~prev; prev = k;
+            if (p & (J_START | J_A | J_B)) { blip(1500); return; }
+            vsync(); music_update();
+        }
+    }
+    print_big((20 - 6) / 2, 0, "REPLAY");
+    print_big(3, 16, "A PLAY  B BACK");
+    BGP_REG = 0xE4;
+    prev = joypad();
+    while (1) {
+        uint8_t k = joypad(), p = k & ~prev; prev = k;
+        if      ((p & J_DOWN)  && sel + 1 < maxlvl) { sel++; redraw = 1; blip(1750); }
+        else if ((p & J_UP)    && sel > 0)          { sel--; redraw = 1; blip(1750); }
+        else if  (p & J_RIGHT) { sel = (sel + REPLAY_VIS < maxlvl) ? sel + REPLAY_VIS : maxlvl - 1; redraw = 1; blip(1750); }
+        else if  (p & J_LEFT)  { sel = (sel >= REPLAY_VIS) ? sel - REPLAY_VIS : 0; redraw = 1; blip(1750); }
+        else if  (p & J_B)     { blip(1500); return; }
+        else if  (p & (J_START | J_A)) {
+            blip(1923);
+            challenge = 0;
+            run_game(sel, 1);                /* replay this one level, then return */
+            maxlvl = first_unsolved();        /* may have grown if you cleared ahead */
+            HIDE_SPRITES; init_bkg(0);
+            BGP_REG = 0xE4;                   /* undo the win-fanfare invert */
+            print_big((20 - 6) / 2, 0, "REPLAY");
+            print_big(3, 16, "A PLAY  B BACK");
+            prev = joypad(); redraw = 1;
+        }
+        if (redraw) {
+            if (sel < top) top = sel;                       /* keep sel on screen */
+            else if (sel >= top + REPLAY_VIS) top = sel - REPLAY_VIS + 1;
+            for (i = 0; i < REPLAY_VIS; i++)
+                replay_row(top + i, maxlvl, REPLAY_Y0 + i * 2, sel);
+            redraw = 0;
+        }
+        vsync(); music_update();
+    }
+}
+
+/* Adventure submenu: CONTINUE (resume at first unsolved) or REPLAY. */
+void adventure_menu(void) {
+    static const char *const AM[2] = { "CONTINUE", "REPLAY" };
+    uint8_t sel = 0, prev = joypad(), i, refresh = 1;
+
+    while (1) {
+        if (refresh) {
+            HIDE_SPRITES; init_bkg(0);
+            draw_menulogo();
+            for (i = 0; i < 2; i++) print_big(6, 6 + i * 3, AM[i]);
+            BGP_REG = 0xE4;
+            prev = joypad(); refresh = 0;
+        }
+        {
+            uint8_t keys = joypad(), pressed = keys & ~prev; prev = keys;
+            for (i = 0; i < 2; i++) {
+                set_bkg_tile_xy(4, 6 + i * 3, i == sel ? ARROW_T : 0);
+                set_bkg_tile_xy(4, 7 + i * 3, i == sel ? ARROW_B : 0);
+            }
+            if      ((pressed & J_UP) && sel > 0)     { sel--; blip(1750); }
+            else if ((pressed & J_DOWN) && sel < 1)   { sel++; blip(1750); }
+            else if  (pressed & J_B)                  { blip(1500); return; }
+            else if  (pressed & (J_START | J_A)) {
+                blip(1923);
+                if (sel == 0) {                       /* CONTINUE */
+                    uint16_t st = first_unsolved();
+                    if (st >= N_LEVELS) st = N_LEVELS - 1;   /* all solved: replay last */
+                    challenge = 0;
+                    run_game(st, 0);
+                } else {                              /* REPLAY */
+                    replay_picker();
+                }
+                refresh = 1;
+            }
+        }
+        vsync(); music_update();
+    }
 }
 
 void main(void) {
@@ -864,25 +1031,18 @@ void main(void) {
     play_song(cur_song);
 
     hs_load();
+    prog_load();
     title_screen();
 
     {
         static const char *const MAIN_MENU[4]  =
-            { "START", "TRAIN", "HOW TO PLAY", "HIGHSCORES" };
-        static const char *const ORDER_MENU[2] = { "MARATHON", "SHUFFLE" };
+            { "ADVENTURE", "CHALLENGE", "HOW TO PLAY", "HIGHSCORES" };
         while (1) {
             uint8_t sel = choose(MAIN_MENU, 4, 0);      /* top menu: no back */
-            if (sel == 2) { howto_screen();   continue; }
-            if (sel == 3) { hiscores_screen(); continue; }
-            /* START (sel 0) = Challenge rules, TRAIN (sel 1) = relaxed;
-             * both then pick the level ordering. */
-            challenge = (sel == 0);
-            {
-                uint8_t o = choose(ORDER_MENU, 2, 1);   /* B = back to top menu */
-                if (o == 255) continue;
-                order = o;                              /* 0 Marathon, 1 Shuffle */
-                run_game();
-            }
+            if      (sel == 0) { adventure_menu(); }    /* relaxed, saves progress */
+            else if (sel == 1) { challenge = 1; run_game(0, 0); }  /* score run 1->500 */
+            else if (sel == 2) { howto_screen(); }
+            else               { hiscores_screen(); }
         }
     }
 }
