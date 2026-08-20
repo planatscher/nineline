@@ -26,7 +26,7 @@ Draw **one continuous line** that starts on **1**, passes the numbers **1 → 9 
 - **Hints** — stuck on a level? **Hold START** for a directional arrow hint (see below). Using one caps that level to 1 star (in both modes).
 - **Scoring & high scores** — `max(0, 120 − seconds) + 10 × stars` per level (0–3 stars by how few undos you used), with a **battery-backed** top-5 table that survives power-off.
 - **Rotating soundtrack** — 7 Game Boy tracks (GBT-Player, channels 1–3) that change as you progress, with sound effects on the noise channel.
-- Full-screen 16×16 board, rounded path rendering, and a path-drawn logo.
+- Full-screen **8×8** board (chunky 16×16-pixel cells), rounded path rendering, and a path-drawn logo.
 
 ## Controls
 
